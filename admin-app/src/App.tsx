@@ -27,8 +27,8 @@ const WORKSPACE_PATHS: Record<Workspace, string> = {
 
 function workspaceFromPath(pathname: string): Workspace {
   const path = pathname.replace(/\/+$/, '') || '/admin';
-  if (path.startsWith('/admin/pricing')) return 'front';
-  if (path.startsWith('/admin/customers') || path.startsWith('/admin/bookings/')) return 'tracking';
+  if (path.startsWith('/admin/pricing') || path.startsWith('/admin/quotations/')) return 'front';
+  if (path.startsWith('/admin/customers') || path.startsWith('/admin/bookings/') || path.startsWith('/admin/invoices/') || path.startsWith('/admin/payments/')) return 'tracking';
   if (path.startsWith('/admin/tour-programs')) return 'tourProgram';
   if (path.startsWith('/admin/marketing')) return 'growth';
   if (path.startsWith('/admin/settings')) return 'admin';
@@ -106,6 +106,11 @@ export default function App() {
   const archivedQuote = quotations.find(q=>q.id===savedDocument?.quotationId);
   const archivedReceipt = payments.find(p=>p.id===savedDocument?.receiptPaymentId)?.paymentConfirmation?.acknowledgement;
   const [reviewMode,setReviewMode] = useState(false);
+  const detailRoute = currentPath.match(/^\/admin\/(bookings|invoices|payments)\/([^/]+)\/?$/);
+  const detailId = detailRoute ? decodeURIComponent(detailRoute[2]) : '';
+  const invoiceRouteId = detailRoute?.[1]==='invoices' ? detailId : undefined;
+  const paymentRoute = detailRoute?.[1]==='payments' ? payments.find(p=>p.id===detailId) : undefined;
+  const trackingRouteId = detailRoute?.[1]==='bookings' && detailId!=='new' ? detailId : paymentRoute?.trackingId;
   const moduleTab = currentPath.match(/^\/admin\/(quotations|bookings|invoices|payments|receipts)\/?$/)?.[1];
   const [loadError,setLoadError] = useState('');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -121,9 +126,10 @@ export default function App() {
       next = 'dashboard';
       targetPath = WORKSPACE_PATHS.dashboard;
     }
-    setWorkspace(next);
-    if (typeof window === 'undefined') return;
     const target = targetPath || WORKSPACE_PATHS[next];
+    setReviewTarget(null);setSavedDocument(null);setReviewMode(false);
+    setWorkspace(workspaceFromPath(target));
+    if (typeof window === 'undefined') return;
     if (window.location.pathname === target) {
       setCurrentPath(target);
       return;
@@ -131,11 +137,12 @@ export default function App() {
     const method = historyMode === 'replace' ? 'replaceState' : 'pushState';
     window.history[method]({ workspace: next }, '', target);
     setCurrentPath(target);
-    window.dispatchEvent(new PopStateEvent('popstate', { state: { workspace: next } }));
+    // App owns route state; only genuine browser back/forward uses popstate.
   }
 
   useEffect(() => {
     function handlePopState() {
+      setReviewTarget(null);setSavedDocument(null);setReviewMode(false);
       const next = workspaceFromPath(window.location.pathname);
       setCurrentPath(window.location.pathname);
       if (next === 'admin' && currentUser?.role !== 'admin') {
@@ -311,19 +318,19 @@ export default function App() {
   return <>
     {!currentUser && <Login users={users} onSuccess={loginSuccess}/>} 
     {currentUser && settings && <UnifiedBackOfficeShell currentUser={currentUser} settings={settings} workspace={workspace} currentPath={currentPath} onNavigate={(next, path) => {setReviewTarget(null);setReviewMode(false);navigateWorkspace(next,path)}} onLogout={logout}>
-      <div style={{padding:'4px 20px',fontSize:11,background:'#f5ead2',color:'#654c15',fontWeight:700,display:'flex',flexWrap:'wrap',gap:10,alignItems:'center'}}>STAGING · ข้อมูลจริง / ทดลองชั่วคราว {simulationDirty && ' · มีข้อมูลทดลอง'} <button onClick={()=>void refresh()}>คืนค่าข้อมูลจริง</button> <button onClick={()=>{setReviewTarget(null);setReviewMode(true);navigateWorkspace('dashboard','/admin/bookings')}}>ศูนย์เอกสาร</button><button onClick={()=>{setReviewMode(false);navigateWorkspace('dashboard')}}>Dashboard เดิม</button></div>
-      {workspace === 'dashboard' && (reviewMode || moduleTab) && <ReviewHub key={moduleTab || 'all'} initialTab={moduleTab || 'bookings'} trackings={trackings} invoices={invoices} payments={payments} quotations={quotations} onRefresh={()=>void refresh()} onCreate={()=>{setReviewTarget(null);navigateWorkspace(moduleTab==='quotations'?'front':'tracking',moduleTab==='quotations'?'/admin/pricing':'/admin/bookings/new')}} onAgentRate={()=>navigateWorkspace('front','/admin/pricing/agent-rate')} onOpen={row=>{if(row.quotationId||row.receiptPaymentId){setSavedDocument(row);return;}setReviewTarget(row);navigateWorkspace('tracking',row.invoiceId?'/admin/customers':'/admin/bookings/'+encodeURIComponent(row.trackingId||row.id))}}/>}
-      {workspace === 'dashboard' && !reviewMode && !moduleTab && <DesignerDashboard user={currentUser} trackings={trackings} quotations={quotations} onNavigate={path=>navigateWorkspace(workspaceFromPath(path),path)} onBooking={id=>{setReviewTarget({id,ref:'',customer:'',detail:'',date:'',status:'',trackingId:id});navigateWorkspace('tracking','/admin/bookings/'+encodeURIComponent(id))}}/>} 
-      {workspace === 'front' && <FrontOffice key={currentPath} embedded initialAgentRate={currentPath==='/admin/pricing/agent-rate'} onReturnToQuotations={()=>navigateWorkspace('dashboard','/admin/quotations')} settings={settings} packages={packages} currentUser={currentUser} onSaveQuotation={saveQuotation} onOpenDashboard={() => navigateWorkspace('dashboard')} onOpenTracking={() => navigateWorkspace('tracking')} onOpenAdmin={() => navigateWorkspace('admin')} onLogout={logout}/>} 
+      <div style={{padding:'4px 20px',fontSize:11,background:'#f5ead2',color:'#654c15',fontWeight:700,display:'flex',flexWrap:'wrap',gap:10,alignItems:'center'}}>STAGING · ข้อมูลจริง / ทดลองชั่วคราว {simulationDirty && ' · มีข้อมูลทดลอง'} <button type="button" onClick={()=>void refresh()}>คืนค่าข้อมูลจริง</button></div>
+      {workspace === 'dashboard' && (reviewMode || moduleTab) && <ReviewHub key={moduleTab || 'all'} initialTab={moduleTab || 'bookings'} trackings={trackings} invoices={invoices} payments={payments} quotations={quotations} onRefresh={()=>void refresh()} onCreate={()=>navigateWorkspace(moduleTab==='quotations'?'front':'tracking',moduleTab==='quotations'?'/admin/quotations/new':'/admin/bookings/new')} onAgentRate={()=>navigateWorkspace('front','/admin/quotations/agent-rate')} onOpen={row=>{if(row.quotationId||row.receiptPaymentId){setSavedDocument(row);return;}if(row.invoiceId){navigateWorkspace('tracking','/admin/invoices/'+encodeURIComponent(row.invoiceId));return;}if(moduleTab==='payments'){navigateWorkspace('tracking','/admin/payments/'+encodeURIComponent(row.id));return;}if(row.trackingId)navigateWorkspace('tracking','/admin/bookings/'+encodeURIComponent(row.trackingId));}}/>}
+      {workspace === 'dashboard' && !reviewMode && !moduleTab && <DesignerDashboard user={currentUser} trackings={trackings} quotations={quotations} onNavigate={path=>navigateWorkspace(workspaceFromPath(path),path)} onBooking={id=>navigateWorkspace('tracking','/admin/bookings/'+encodeURIComponent(id))}/>} 
+      {workspace === 'front' && <FrontOffice key={currentPath} embedded initialAgentRate={currentPath.endsWith('/agent-rate')} onReturnToQuotations={()=>navigateWorkspace('dashboard','/admin/quotations')} settings={settings} packages={packages} currentUser={currentUser} onSaveQuotation={saveQuotation} onOpenDashboard={() => navigateWorkspace('dashboard')} onOpenTracking={() => navigateWorkspace('tracking')} onOpenAdmin={() => navigateWorkspace('admin')} onLogout={logout}/>} 
       {workspace === 'tourProgram' && <TourProgramBuilder currentUser={currentUser} trackings={trackings} programs={tourPrograms} attractions={tourAttractions} festivals={tourFestivals} onSave={saveTourProgram} onDelete={deleteTourProgram} onSaveAttraction={saveTourAttraction} onDeleteAttraction={deleteTourAttraction} onSaveFestival={saveTourFestival} onDeleteFestival={deleteTourFestival}/>} 
-      {workspace === 'tracking' && <CustomerTrackingWorkspace key={currentPath+'|'+(reviewTarget?.id || 'tracking')} initialNewBooking={currentPath==='/admin/bookings/new'} initialTrackingId={reviewTarget?.trackingId || (currentPath.startsWith('/admin/bookings/')&&currentPath!='/admin/bookings/new'?decodeURIComponent(currentPath.slice('/admin/bookings/'.length)):undefined)} onBookingBack={()=>{setReviewTarget(null);navigateWorkspace('dashboard','/admin/bookings')}} initialInvoiceId={reviewTarget?.invoiceId} settings={settings} packages={packages} users={users} currentUser={currentUser} trackings={trackings} invoices={invoices} payments={payments} quotations={quotations} onSaveQuotation={saveQuotation} onDeleteQuotation={deleteQuotation} onBack={() => navigateWorkspace('dashboard')} onOpenAdmin={() => navigateWorkspace('admin')} onLogout={logout} onSaveTracking={saveTracking} onDeleteTracking={deleteTracking} onSaveInvoice={saveInvoice} onDeleteInvoice={deleteInvoice} onSavePayment={savePayment} onDeletePayment={deletePayment} onUploadPaymentSlip={uploadPaymentSlip} onGetPaymentSlipUrl={getPaymentSlipUrl} onDeletePaymentSlip={deletePaymentSlip}/>} 
+      {workspace === 'tracking' && <CustomerTrackingWorkspace key={currentPath} initialNewBooking={currentPath==='/admin/bookings/new'} initialTrackingId={trackingRouteId} initialInvoiceId={invoiceRouteId} initialPaymentTab={Boolean(paymentRoute)} onBookingBack={()=>navigateWorkspace('dashboard',detailRoute?.[1]==='payments'?'/admin/payments':'/admin/bookings')} onInvoiceBack={invoiceRouteId?()=>navigateWorkspace('dashboard','/admin/invoices'):undefined} settings={settings} packages={packages} users={users} currentUser={currentUser} trackings={trackings} invoices={invoices} payments={payments} quotations={quotations} onSaveQuotation={saveQuotation} onDeleteQuotation={deleteQuotation} onBack={() => navigateWorkspace('dashboard')} onOpenAdmin={() => navigateWorkspace('admin')} onLogout={logout} onSaveTracking={saveTracking} onDeleteTracking={deleteTracking} onSaveInvoice={saveInvoice} onDeleteInvoice={deleteInvoice} onSavePayment={savePayment} onDeletePayment={deletePayment} onUploadPaymentSlip={uploadPaymentSlip} onGetPaymentSlipUrl={getPaymentSlipUrl} onDeletePaymentSlip={deletePaymentSlip}/>} 
       {workspace === 'admin' && currentUser.role === 'admin' && <Admin
-        embedded settings={settings} hotels={hotels} packages={packages} users={users} trackings={trackings} invoices={invoices} payments={payments} currentUser={currentUser} mode={database.mode}
+        key={currentPath} embedded settings={settings} hotels={hotels} packages={packages} users={users} trackings={trackings} invoices={invoices} payments={payments} currentUser={currentUser} mode={database.mode}
         onBack={() => navigateWorkspace('dashboard')} onOpenTracking={() => navigateWorkspace('tracking')} onLogout={logout} onRefresh={refresh}
         onSaveSettings={saveSettings} onUploadLogo={uploadLogo} onResetLogo={resetLogo} onSaveHotel={saveHotel} onDeleteHotel={deleteHotel}
         onSavePackage={savePackage} onDeletePackage={deletePackage} onCreateUser={createUser} onSaveUser={saveUser} onDeleteUser={deleteUser}
       />}
-      {workspace === 'growth' && <GrowthWorkspace staging={true} currentUser={currentUser} packages={packages} trackings={trackings} quotations={quotations} onBack={() => navigateWorkspace('dashboard')} onLogout={logout}/>}
+      {workspace === 'growth' && <GrowthWorkspace currentPath={currentPath} onNavigateTab={path=>navigateWorkspace('growth',path)} staging={true} currentUser={currentUser} packages={packages} trackings={trackings} quotations={quotations} onBack={() => navigateWorkspace('dashboard')} onLogout={logout}/>}
       
     </UnifiedBackOfficeShell>}
     {currentUser && settings && archivedQuote && <QuotationPreview open={true} onClose={()=>setSavedDocument(null)} result={archivedQuote.pricingResult} customer={{name:archivedQuote.customerName,phone:archivedQuote.phone,email:archivedQuote.email,invoiceAddress:archivedQuote.invoiceAddress,note:archivedQuote.note}} currentUser={{...currentUser,name:archivedQuote.createdByName || currentUser.name}} quotationNo={archivedQuote.quotationNo} issuedAt={archivedQuote.createdAt}/>}

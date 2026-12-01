@@ -622,6 +622,8 @@ export interface InvoiceDocumentSnapshot {
   /** Links the package invoice and its VAT service Invoice 3 without adding DB columns. */
   agentVatLinkedInvoiceId?: string;
   vatBaseTHB?: number;
+  /** Tax treatment selected before issuing a normal package balance invoice. */
+  billingTaxReview?: { treatment: 'vat_added' | 'reviewed_no_vat'; recordedBy: string; recordedAt: string };
   capturedAt: string;
 }
 

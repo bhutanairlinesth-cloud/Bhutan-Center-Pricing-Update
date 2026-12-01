@@ -20,6 +20,8 @@ import { EmptyState, Modal } from './Ui';
 import { AdditionalItemsEditor } from './AdditionalItemsEditor';
 
 interface Props {
+  initialTrackingId?: string;
+  initialInvoiceId?: string;
   settings: GlobalSettings;
   packages: TourPackage[];
   users: User[];
@@ -773,9 +775,9 @@ function nextRecommendedAction(item: CustomerTracking, th: boolean) {
 export function CustomerTrackingWorkspace(props: Props) {
   const { language } = useI18n();
   const th = language === 'th';
-  const [editing, setEditing] = useState<CustomerTracking | null>(null);
+  const [editing, setEditing] = useState<CustomerTracking | null>(() => props.initialInvoiceId ? null : props.trackings.find(t => t.id === props.initialTrackingId) || null);
   const [editingIsNew, setEditingIsNew] = useState(false);
-  const [invoicePreview, setInvoicePreview] = useState<{ tracking: CustomerTracking; invoice: PaymentInvoice } | null>(null);
+  const [invoicePreview, setInvoicePreview] = useState<{ tracking: CustomerTracking; invoice: PaymentInvoice } | null>(() => { const invoice = props.invoices.find(i => i.id === props.initialInvoiceId); const tracking = invoice && props.trackings.find(t => t.id === invoice.trackingId); return invoice && tracking ? { invoice, tracking } : null; });
   const [search, setSearch] = useState('');
   const [groupFilter, setGroupFilter] = useState<'all' | 'sales' | 'booking' | 'visa' | 'travel' | 'after'>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | ReturnType<typeof paymentSummary>>('all');

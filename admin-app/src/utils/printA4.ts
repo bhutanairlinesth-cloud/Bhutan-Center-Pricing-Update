@@ -204,6 +204,12 @@ export async function printElementAsA4(elementId: string, title: string): Promis
   wrapper.setAttribute('aria-hidden', 'true');
 
   const clone = source.cloneNode(true) as HTMLElement;
+  if (document.documentElement.dataset.stagingDirty === 'true') {
+    const mark = document.createElement('div');
+    mark.textContent = 'STAGING — TEST DOCUMENT / เอกสารทดลอง ห้ามใช้เรียกเก็บเงิน';
+    mark.style.cssText = 'border:2px solid #b45309;color:#92400e;background:#fff7ed;font-weight:700;padding:6px;text-align:center;margin-bottom:8px;break-inside:avoid;';
+    clone.prepend(mark);
+  }
   wrapper.appendChild(clone);
 
   const style = document.createElement('style');

@@ -71,6 +71,30 @@ function paymentAccountSnapshot(settings: GlobalSettings, type: PaymentAccountTy
     paymentQrUrl: settings.companyPaymentQrUrl ?? '',
   };
 }
+export function confirmActualPaymentDestination(destination: ActualPaymentDestination, settings:GlobalSettings, currentUser:User, th:boolean): PaymentConfirmation | null {
+    const account = destination === 'owner_transfer' ? paymentAccountSnapshot(settings, 'owner') : null;
+    const last4 = account?.paymentAccountNumber.replace(/\D/g, '').slice(-4) || '';
+    if (account && (!account.paymentAccountName.trim() || !account.paymentBankName.trim() || last4.length !== 4)) {
+      window.alert(th ? 'กรุณาตรวจสอบข้อมูลบัญชีผู้รับในการตั้งค่าก่อน' : 'Check the recipient account settings first.'); return null;
+    }
+    const detail = account ? [account.paymentBankName, account.paymentAccountName, '•••• ' + last4].join(' · ') : destination === 'company_transfer' ? (th ? 'บัญชีบริษัท' : 'Company account') : (th ? 'บัตร / วิธีอื่น' : 'Card / other');
+    if (!window.confirm(th ? 'ยืนยันว่าตรวจสอบการรับเงินจริงแล้ว: ' + detail : 'Confirm actual payment destination: ' + detail)) return null;
+    return { destination, confirmedAt: new Date().toISOString(), confirmedBy: currentUser.id, ...(account ? { bankName: account.paymentBankName, accountName: account.paymentAccountName, accountLast4: last4 } : {}) };
+  }
+
+export function preparePaymentAcknowledgement(payment:PaymentTransaction,item:CustomerTracking,invoices:PaymentInvoice[],th:boolean,hasUnsavedChanges=false):PaymentAcknowledgement|null{
+  if(payment.trackingId!==item.id||payment.type!=='package_balance'||!Number.isFinite(payment.amount)||payment.amount<=0||!payment.paidAt||payment.paidAt.slice(0,10)>isoToday())return null;
+  const confirmation=payment.paymentConfirmation;
+  if(!confirmation||confirmation.destination!=='owner_transfer'||!confirmation.confirmedAt||!confirmation.bankName||!confirmation.accountName||!confirmation.accountLast4)return null;
+  if(confirmation.acknowledgement)return confirmation.acknowledgement;
+  if(!item.customerName.trim())return null;
+  const candidates=invoices.filter(i=>i.trackingId===payment.trackingId&&i.installment==='balance'&&i.status!=='cancelled');
+  const invoice=payment.invoiceId?candidates.find(i=>i.id===payment.invoiceId):candidates.length===1?candidates[0]:undefined;
+  const referenceNotice=invoice?'':(th?'\nไม่พบ Invoice 2 ที่ยืนยันได้ เอกสารจะไม่ระบุเลข Invoice':'\nNo verified Invoice 2 reference will be printed.');
+  const draftNotice=hasUnsavedChanges?(th?'\nเอกสารใช้ข้อมูลลูกค้าที่บันทึกในระบบล่าสุด ไม่ใช่ Draft':'\nUses saved customer details, not the unsaved draft.'):'';
+  if(!window.confirm((th?'ยืนยันออกเอกสารสำหรับยอดรับจริง '+formatTHB(payment.amount,'th')+' เท่านั้น?':'Issue acknowledgement for this actual payment of '+formatTHB(payment.amount,'en')+'?')+referenceNotice+draftNotice))return null;
+  return {number:'PA-'+payment.paidAt.slice(0,4)+'-'+payment.id.replace(/^pay_/,'').toUpperCase(),issuedAt:isoToday(),customerName:item.customerName,invoiceNo:invoice?.invoiceNo||'',packageName:item.packageName||'',travelDate:item.travelStartDate||'',paidAt:payment.paidAt,amount:payment.amount,reference:payment.reference||'',bankName:confirmation.bankName,accountName:confirmation.accountName,accountLast4:confirmation.accountLast4};
+}
 function receiptBahtText(amount: number): string {
   const satang = Math.round((amount + Number.EPSILON) * 100);
   if (!Number.isSafeInteger(satang) || satang < 0) return '—';
@@ -1908,16 +1932,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
     setPaymentDraft((current) => ({ ...current, slipFile: file }));
   }
 
-  function confirmedDestination(destination: ActualPaymentDestination): PaymentConfirmation | null {
-    const account = destination === 'owner_transfer' ? paymentAccountSnapshot(settings, 'owner') : null;
-    const last4 = account?.paymentAccountNumber.replace(/\D/g, '').slice(-4) || '';
-    if (account && (!account.paymentAccountName.trim() || !account.paymentBankName.trim() || last4.length !== 4)) {
-      window.alert(th ? 'กรุณาตรวจสอบข้อมูลบัญชีผู้รับในการตั้งค่าก่อน' : 'Check the recipient account settings first.'); return null;
-    }
-    const detail = account ? [account.paymentBankName, account.paymentAccountName, '•••• ' + last4].join(' · ') : destination === 'company_transfer' ? (th ? 'บัญชีบริษัท' : 'Company account') : (th ? 'บัตร / วิธีอื่น' : 'Card / other');
-    if (!window.confirm(th ? 'ยืนยันว่าตรวจสอบการรับเงินจริงแล้ว: ' + detail : 'Confirm actual payment destination: ' + detail)) return null;
-    return { destination, confirmedAt: new Date().toISOString(), confirmedBy: currentUser.id, ...(account ? { bankName: account.paymentBankName, accountName: account.paymentAccountName, accountLast4: last4 } : {}) };
-  }
+  function confirmedDestination(destination:ActualPaymentDestination){return confirmActualPaymentDestination(destination,settings,currentUser,th);}
   async function confirmExistingDestination(payment: PaymentTransaction, destination: ActualPaymentDestination) {
     if (paymentBusy || payment.trackingId !== currentForm.id || payment.paymentConfirmation?.acknowledgement) return;
     const confirmation = confirmedDestination(destination);
@@ -1927,28 +1942,13 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
     catch (error) { console.error('Payment destination confirmation failed', error); }
     finally { setPaymentBusy(''); }
   }
-  function balanceInvoiceForAcknowledgement(payment: PaymentTransaction) {
-    const candidates = acknowledgementInvoices.filter((inv) => inv.trackingId === payment.trackingId && inv.installment === 'balance' && inv.status !== 'cancelled');
-    return payment.invoiceId ? candidates.find((inv) => inv.id === payment.invoiceId) : candidates.length === 1 ? candidates[0] : undefined;
-  }
   async function issueAcknowledgement(payment: PaymentTransaction) {
-    if (paymentBusy || payment.trackingId !== currentForm.id || payment.type !== 'package_balance' || !Number.isFinite(payment.amount) || payment.amount <= 0 || !payment.paidAt || payment.paidAt.slice(0,10) > isoToday()) return;
-    const confirmation = payment.paymentConfirmation;
-    if (!confirmation || confirmation.destination !== 'owner_transfer' || !confirmation.confirmedAt || !confirmation.bankName || !confirmation.accountName || !confirmation.accountLast4) return;
-    if (confirmation.acknowledgement) { setAckPreview(confirmation.acknowledgement); return; }
-    const invoice = balanceInvoiceForAcknowledgement(payment);
-    if (!item || item.id !== payment.trackingId || !item.customerName.trim()) return;
-    const referenceNotice = invoice ? '' : (th ? '\nไม่พบ Invoice 2 ที่ยืนยันได้ เอกสารจะไม่ระบุเลข Invoice' : '\nNo verified Invoice 2 reference will be printed.');
-    const draftNotice = hasUnsavedChanges ? (th ? '\nเอกสารใช้ข้อมูลลูกค้าที่บันทึกในระบบล่าสุด ไม่ใช่ Draft' : '\nUses saved customer details, not the unsaved draft.') : '';
-    if (!window.confirm((th ? 'ยืนยันออกเอกสารสำหรับยอดรับจริง ' + formatTHB(payment.amount, language) + ' เท่านั้น?' : 'Issue acknowledgement for this actual payment of ' + formatTHB(payment.amount, language) + '?') + referenceNotice + draftNotice)) return;
-    const acknowledgement: PaymentAcknowledgement = {
-      number: 'PA-' + payment.paidAt.slice(0,4) + '-' + payment.id.replace(/^pay_/, '').toUpperCase(),
-      issuedAt: isoToday(), customerName: item.customerName, invoiceNo: invoice?.invoiceNo || '', packageName: item.packageName || '', travelDate: item.travelStartDate || '',
-      paidAt: payment.paidAt, amount: payment.amount, reference: payment.reference || '',
-      bankName: confirmation.bankName, accountName: confirmation.accountName, accountLast4: confirmation.accountLast4,
-    };
+    if(paymentBusy||payment.trackingId!==currentForm.id||!item)return;
+    const acknowledgement=preparePaymentAcknowledgement(payment,item,acknowledgementInvoices,th,hasUnsavedChanges);
+    if(!acknowledgement)return;
+    if(payment.paymentConfirmation?.acknowledgement){setAckPreview(acknowledgement);return;}
     setPaymentBusy(payment.id);
-    try { await onSavePayment({ ...payment, paymentConfirmation: { ...confirmation, acknowledgement } }); setAckPreview(acknowledgement); }
+    try { await onSavePayment({ ...payment, paymentConfirmation: { ...payment.paymentConfirmation!, acknowledgement } }); setAckPreview(acknowledgement); }
     catch (error) { console.error('Acknowledgement issuance failed', error); }
     finally { setPaymentBusy(''); }
   }

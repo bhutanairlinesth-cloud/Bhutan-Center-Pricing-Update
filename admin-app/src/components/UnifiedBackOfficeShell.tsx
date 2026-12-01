@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
-  BarChart3, Building2, Calculator, CalendarRange, ChevronRight, ClipboardList, Globe2,
+  BarChart3, Building2, Calculator, CalendarRange, ChevronRight, ClipboardList, Globe2, FileText, Receipt, CreditCard,
   LayoutDashboard, LineChart, LogOut, Megaphone, Menu, PackageOpen, Radio, Search,
   Settings2, Tags, Target, Users, X,
 } from 'lucide-react';
@@ -40,20 +40,25 @@ export function UnifiedBackOfficeShell({ currentUser, settings, workspace, curre
 
   const sections: NavSection[] = useMemo(() => [
     {
-      label: 'หลัก',
+      label: 'ภาพรวม',
       items: [
         { workspace: 'dashboard', path: '/admin', label: 'ภาพรวมระบบ', detail: 'Dashboard Overview', icon: LayoutDashboard },
       ],
     },
     {
-      label: 'ราคา & การขาย',
+      label: 'งานขาย',
       items: [
+        { workspace: 'dashboard', path: '/admin/quotations', label: 'ใบเสนอราคา', detail: 'Quotations', icon: FileText },
+        { workspace: 'dashboard', path: '/admin/bookings', label: 'การจอง', detail: 'Bookings', icon: ClipboardList },
+        { workspace: 'dashboard', path: '/admin/invoices', label: 'ใบแจ้งหนี้', detail: 'Invoices', icon: Receipt },
+        { workspace: 'dashboard', path: '/admin/payments', label: 'รับชำระเงิน', detail: 'Payments', icon: CreditCard },
+        { workspace: 'dashboard', path: '/admin/receipts', label: 'ใบเสร็จรับเงิน', detail: 'Receipts', icon: FileText },
         { workspace: 'front', path: '/admin/pricing', label: 'คำนวณราคา', detail: 'Pricing Desk', icon: Calculator },
         { workspace: 'admin', path: '/admin/settings/pricing', label: 'ศูนย์ตั้งราคา', detail: 'Flight · LAND · Visa · Margin', icon: Settings2, adminOnly: true },
         { workspace: 'admin', path: '/admin/settings/packages', label: 'โปรแกรมทัวร์', detail: 'Package · LAND Rate', icon: PackageOpen, adminOnly: true },
-        { workspace: 'tracking', path: '/admin/customers', label: 'ติดตามลูกค้า', detail: 'CRM · Invoice · Payment', icon: ClipboardList },
+        { workspace: 'tracking', path: '/admin/customers', label: 'Customer Journey', detail: 'รายละเอียด / Workflow เดิม', icon: ClipboardList },
         { workspace: 'tourProgram', path: '/admin/tour-programs', label: 'จัดโปรแกรมทัวร์', detail: 'Itinerary · Flight · Festival', icon: CalendarRange },
-        { workspace: 'admin', path: '/admin/settings', label: 'รายงานยอดขาย', detail: 'Sales · Cost · Profit', icon: BarChart3, adminOnly: true },
+        { workspace: 'admin', path: '/admin/settings', label: 'รายงานยอดขาย (ตรวจสอบ)', detail: 'Sales · Cost · Profit', icon: BarChart3, adminOnly: true },
       ],
     },
     {
@@ -76,7 +81,7 @@ export function UnifiedBackOfficeShell({ currentUser, settings, workspace, curre
       ],
     },
     {
-      label: 'ระบบ',
+      label: 'ข้อมูลหลัก',
       items: [
         { workspace: 'admin', path: '/admin/settings/company', label: 'บริษัท & เอกสาร', detail: 'Logo · Bank · VAT', icon: Building2, adminOnly: true },
         { workspace: 'admin', path: '/admin/settings/users', label: 'ผู้ใช้งาน', detail: 'Team Access', icon: Users, adminOnly: true },

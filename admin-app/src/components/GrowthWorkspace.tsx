@@ -186,7 +186,7 @@ export function GrowthWorkspace({ staging = false, currentUser, packages, tracki
   }
 
   async function refresh(){
-    if(staging){setNotice('STAGING: แสดง Funnel จากข้อมูลลูกค้าจริงที่โหลดแล้ว · สถิติเข้าเว็บและการเชื่อมต่อภายนอกไม่พร้อมในชุดทดลอง');return;}
+    if(staging){setPrices(prev=>packages.map(p=>prev.find(v=>v.id===p.id)||{id:p.id,name:p.name,nights:p.nights,override:null}));setNotice('STAGING: แสดง Funnel จาก CRM · สถิติเข้าเว็บและบริการภายนอกไม่ได้เชื่อมต่อ ตัวเลขภายนอกที่เป็น 0 ไม่ใช่สถิติจริง');return;}
     setLoading(true); setNotice('');
     try {
       const headers=await authHeaders();
@@ -260,7 +260,7 @@ export function GrowthWorkspace({ staging = false, currentUser, packages, tracki
   }, [lineOaUrl]);
 
   async function savePrice(row:PriceRow, price:string, visible:boolean){
-    if(staging){setNotice('STAGING: ทดลองแก้ราคาเท่านั้น');return;}
+    if(staging){setPrices(prev=>prev.map(p=>p.id===row.id?{...p,override:{visible,price_override_thb:price.trim()===''?null:Number(price)}}:p));setNotice('STAGING: บันทึกราคาในหน้านี้เท่านั้น ไม่เปลี่ยนเว็บไซต์จริง');return;}
     const headers=await authHeaders();
     const res=await fetch('/api/website/prices',{method:'POST',headers,body:JSON.stringify({package_id:row.id,price_override_thb:price===''?null:Number(price),visible})});
     const json=await res.json().catch(()=>({}));

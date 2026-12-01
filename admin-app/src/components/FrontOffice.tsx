@@ -14,6 +14,9 @@ import { Modal } from './Ui';
 import { AdditionalItemsEditor } from './AdditionalItemsEditor';
 
 interface FrontOfficeProps {
+  embedded?: boolean;
+  initialAgentRate?: boolean;
+  onReturnToQuotations?: () => void;
   settings: GlobalSettings;
   packages: TourPackage[];
   currentUser: User;
@@ -48,7 +51,7 @@ function getDefaultAgentHotelExamples(hotelCategory: HotelCategory, nights: numb
   return lines.join('\n');
 }
 
-export function FrontOffice({ settings, packages, currentUser, onSaveQuotation, onOpenDashboard, onOpenTracking, onOpenAdmin, onLogout }: FrontOfficeProps) {
+export function FrontOffice({ embedded=false, initialAgentRate=false, onReturnToQuotations, settings, packages, currentUser, onSaveQuotation, onOpenDashboard, onOpenTracking, onOpenAdmin, onLogout }: FrontOfficeProps) {
   const { t, language } = useI18n();
   const firstPackage = packages[0];
   const firstCategory: HotelCategory = '3 Stars';
@@ -81,7 +84,7 @@ export function FrontOffice({ settings, packages, currentUser, onSaveQuotation, 
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quotationNo, setQuotationNo] = useState(makeQuotationNo());
   const [savingQuote, setSavingQuote] = useState(false);
-  const [agentRateOpen, setAgentRateOpen] = useState(false);
+  const [agentRateOpen, setAgentRateOpen] = useState(initialAgentRate);
 
   useEffect(() => {
     if (!input.packageId && packages[0]) setInput((value) => ({ ...value, packageId: packages[0].id }));
@@ -166,7 +169,9 @@ export function FrontOffice({ settings, packages, currentUser, onSaveQuotation, 
     } finally { setSavingQuote(false); }
   }
 
-  return <div className="front-shell">
+  return <div className={embedded?"front-shell bo-embedded-pricing":"front-shell"}>
+    {embedded&&<style>{".bo-embedded-pricing{background:#fbf8f3;min-width:0;min-height:0}.bo-embedded-pricing .front-header{display:none}.bo-embedded-pricing .front-main{padding:22px 24px;max-width:1400px;margin:auto}.bo-embedded-pricing .page-intro{margin-top:10px}.bo-embedded-pricing .page-intro h1{font-size:24px;font-weight:500;color:#3b332a}.bo-embedded-pricing .bo-pricing-return{margin:16px 24px 0}.bo-embedded-pricing .pricing-page-actions{flex-wrap:wrap}@media(max-width:600px){.bo-embedded-pricing .front-main{padding:12px}.bo-embedded-pricing .bo-pricing-return{margin:12px}}"}</style>}
+    {embedded&&onReturnToQuotations&&<div className="bo-pricing-return"><button type="button" className="bo-secondary-btn" onClick={onReturnToQuotations}>← {language==="th"?"กลับใบเสนอราคา":"Back to quotations"}</button></div>}
     <header className="front-header">
       <Brand/>
       <div className="front-header-actions">
@@ -360,7 +365,7 @@ export function FrontOffice({ settings, packages, currentUser, onSaveQuotation, 
       </div>
     </Modal>
 
-    <AgentRateSheetModal open={agentRateOpen} onClose={() => setAgentRateOpen(false)} settings={settings} packages={packages} defaultPackageId={input.packageId} defaultHotelCategory={input.hotelCategory}/>
+    <AgentRateSheetModal open={agentRateOpen} onClose={() => {setAgentRateOpen(false);if(initialAgentRate)onReturnToQuotations?.();}} settings={settings} packages={packages} defaultPackageId={input.packageId} defaultHotelCategory={input.hotelCategory}/>
     {result && <QuotationPreview open={quoteOpen} onClose={() => setQuoteOpen(false)} result={result} customer={customer} currentUser={currentUser} quotationNo={quotationNo}/>}    
   </div>;
 }

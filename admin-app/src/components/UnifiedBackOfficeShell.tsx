@@ -40,54 +40,23 @@ export function UnifiedBackOfficeShell({ currentUser, settings, workspace, curre
   const [collapsed,setCollapsed]=useState(false);
 
   const sections: NavSection[] = useMemo(() => [
-    {
-      label: 'ภาพรวม',
-      items: [
-        { workspace: 'dashboard', path: '/admin', label: 'Dashboard', detail: 'Dashboard Overview', icon: LayoutDashboard },
-      ],
-    },
-    {
-      label: 'งานขาย',
-      items: [
-        { workspace: 'dashboard', path: '/admin/quotations', label: 'ใบเสนอราคา', detail: 'Quotations', icon: FileText },
-        { workspace: 'dashboard', path: '/admin/bookings', label: 'การจอง', detail: 'Bookings', icon: ClipboardList },
-        { workspace: 'dashboard', path: '/admin/invoices', label: 'ใบแจ้งหนี้', detail: 'Invoices', icon: Receipt },
-        { workspace: 'dashboard', path: '/admin/payments', label: 'รับชำระเงิน', detail: 'Payments', icon: CreditCard },
-        { workspace: 'dashboard', path: '/admin/receipts', label: 'ใบเสร็จรับเงิน', detail: 'Receipts', icon: FileText },
-        { workspace: 'front', path: '/admin/pricing', label: 'คำนวณราคา', detail: 'Pricing Desk', icon: Calculator },
-        { workspace: 'admin', path: '/admin/settings/pricing', label: 'ค่าตั๋ว/วีซ่า/FX', detail: 'Flight · LAND · Visa · Margin', icon: Settings2, adminOnly: true },
-        { workspace: 'admin', path: '/admin/settings/packages', label: 'โปรแกรมทัวร์', detail: 'Package · LAND Rate', icon: PackageOpen, adminOnly: true },
-        { workspace: 'tracking', path: '/admin/customers', label: 'Customer Journey', detail: 'รายละเอียด / Workflow เดิม', icon: ClipboardList },
-        { workspace: 'tourProgram', path: '/admin/tour-programs', label: 'จัดโปรแกรมทัวร์', detail: 'Itinerary · Flight · Festival', icon: CalendarRange },
-        { workspace: 'admin', path: '/admin/settings', label: 'รายงานยอดขาย', detail: 'Sales · Cost · Profit', icon: BarChart3, adminOnly: true },
-      ],
-    },
-    {
-      label: 'การตลาด',
-      items: [
-        { workspace: 'growth', path: '/admin/marketing', label: 'ภาพรวมการตลาด', detail: 'Visitors · LINE · Sales', icon: LineChart },
-        { workspace: 'growth', path: '/admin/marketing/realtime', label: 'ผู้เข้าชมเรียลไทม์', detail: 'Online Now · Live Pages', icon: Radio },
-        { workspace: 'growth', path: '/admin/marketing/funnel', label: 'Funnel & Retargeting', detail: 'Journey · Drop-off · Retarget', icon: Target },
-        { workspace: 'growth', path: '/admin/marketing/audience', label: 'Audience & Tags', detail: 'Website · LINE · CRM', icon: Tags },
-        { workspace: 'growth', path: '/admin/marketing/meta', label: 'Facebook Pixel', detail: 'Meta Pixel · CAPI · Events', icon: Target },
-        { workspace: 'growth', path: '/admin/marketing/google', label: 'Google Analytics & Ads', detail: 'Google Tag · GA4 · Ads', icon: BarChart3 },
-      ],
-    },
-    {
-      label: 'เว็บไซต์ & LINE',
-      items: [
-        { workspace: 'growth', path: '/admin/marketing/line', label: 'LINE OA & Broadcast', detail: 'Message · Image · Flex · CTA', icon: Megaphone },
-        { workspace: 'growth', path: '/admin/marketing/website', label: 'เว็บไซต์', detail: 'Public · Price · Publish', icon: Globe2 },
-        { workspace: 'growth', path: '/admin/marketing/seo', label: 'SEO', detail: 'Search · Migration', icon: Search },
-      ],
-    },
-    {
-      label: 'ข้อมูลหลัก',
-      items: [
-        { workspace: 'admin', path: '/admin/settings/company', label: 'บริษัท & ธนาคาร', detail: 'Logo · Bank · VAT', icon: Building2, adminOnly: true },
-        { workspace: 'admin', path: '/admin/settings/users', label: 'ผู้ใช้งาน', detail: 'Team Access', icon: Users, adminOnly: true },
-      ],
-    },
+    {label:'ภาพรวม',items:[{workspace:'dashboard',path:'/admin',label:'Dashboard',detail:'Dashboard',icon:LayoutDashboard}]},
+    {label:'งานขายและการเดินทาง',items:[
+      {workspace:'dashboard',path:'/admin/quotations',label:'ใบเสนอราคา',detail:'Quotation · Pricing · Agent rate',icon:FileText},
+      {workspace:'dashboard',path:'/admin/bookings',label:'การจอง',detail:'Booking · Customer journey',icon:ClipboardList},
+      {workspace:'dashboard',path:'/admin/invoices',label:'ใบแจ้งหนี้',detail:'Invoices',icon:Receipt},
+      {workspace:'dashboard',path:'/admin/payments',label:'รับชำระเงิน',detail:'Payments',icon:CreditCard},
+      {workspace:'dashboard',path:'/admin/receipts',label:'ใบเสร็จรับเงิน',detail:'Receipts',icon:FileText},
+      {workspace:'tourProgram',path:'/admin/tour-programs',label:'จัดโปรแกรมทัวร์',detail:'Itinerary',icon:CalendarRange},
+      {workspace:'admin',path:'/admin/settings',label:'รายงานยอดขาย',detail:'Sales · Cost · Profit',icon:BarChart3,adminOnly:true},
+    ]},
+    {label:'การตลาด',items:[{workspace:'growth',path:'/admin/marketing',label:'การตลาด / เว็บไซต์ / LINE',detail:'Marketing',icon:Megaphone}]},
+    {label:'ตั้งค่าระบบ',items:[
+      {workspace:'admin',path:'/admin/settings/packages',label:'แพ็กเกจทัวร์',detail:'Package · LAND rate',icon:PackageOpen,adminOnly:true},
+      {workspace:'admin',path:'/admin/settings/pricing',label:'ค่าตั๋ว / วีซ่า / FX',detail:'Pricing settings',icon:Settings2,adminOnly:true},
+      {workspace:'admin',path:'/admin/settings/company',label:'บริษัท & ธนาคาร',detail:'Logo · Bank · VAT',icon:Building2,adminOnly:true},
+      {workspace:'admin',path:'/admin/settings/users',label:'ผู้ใช้งาน',detail:'Team access',icon:Users,adminOnly:true},
+    ]},
   ], []);
 
   const visibleSections = sections
@@ -98,7 +67,7 @@ export function UnifiedBackOfficeShell({ currentUser, settings, workspace, curre
     .filter((section) => section.items.length > 0);
 
   const visibleItems = visibleSections.flatMap((section) => section.items);
-  const normalizedPath = cleanPath(currentPath);
+  const normalizedPath = cleanPath(currentPath).replace(/^\/admin\/pricing(?=\/|$)/,'/admin/quotations').replace(/^\/admin\/customers(?=\/|$)/,'/admin/bookings');
   const activePath = visibleItems
     .filter((item) => item.path === '/admin'
       ? normalizedPath === '/admin'
@@ -136,7 +105,7 @@ export function UnifiedBackOfficeShell({ currentUser, settings, workspace, curre
             {section.items.map((item) => {
               const active = item.path === activePath;
               const Icon = item.icon;
-              return <button key={item.path} className={active ? 'active' : ''} onClick={() => handleNavigate(item)}>
+              return <button type="button" aria-current={active?'page':undefined} key={item.path} className={active ? 'active' : ''} onClick={() => handleNavigate(item)}>
                 <i><Icon/></i>
                 <span><strong>{item.label}</strong></span>
               </button>;

@@ -22,6 +22,8 @@ import { AdditionalItemsEditor } from './AdditionalItemsEditor';
 interface Props {
   initialTrackingId?: string;
   initialNewBooking?: boolean;
+  initialPaymentTab?: boolean;
+  onInvoiceBack?: () => void;
   onBookingBack?: () => void;
   initialInvoiceId?: string;
   settings: GlobalSettings;
@@ -1377,13 +1379,13 @@ export function CustomerTrackingWorkspace(props: Props) {
       </div>
     </Modal>
 
-    <TrackingEditor open={Boolean(editing)} item={editing} isNewRecord={editingIsNew} settings={props.settings} packages={props.packages} users={props.users} currentUser={props.currentUser}
+    <TrackingEditor initialPaymentTab={props.initialPaymentTab} open={Boolean(editing)} item={editing} isNewRecord={editingIsNew} settings={props.settings} packages={props.packages} users={props.users} currentUser={props.currentUser}
       payments={editing ? paymentsFor(editing.id, props.payments) : []} invoices={editing ? supplementalInvoicesFor(editing.id, props.invoices) : []} acknowledgementInvoices={editing ? props.invoices.filter((invoice) => invoice.trackingId === editing.id && invoice.installment === 'balance') : []}
       allInvoices={editing ? props.invoices.filter(i=>i.trackingId===editing.id) : []} onClose={() => { setEditing(null); setEditingIsNew(false); props.onBookingBack?.(); }} onSave={async (item) => { await props.onSaveTracking(item); setEditingIsNew(false); setEditing(item); }}
       onSavePayment={props.onSavePayment} onDeletePayment={props.onDeletePayment} onSaveInvoice={props.onSaveInvoice} onIssueInvoice={issueInvoice}
       onCreateSupplementalInvoice={createSupplementalInvoice} onCreateTravelerAddition={createTravelerAdditionInvoice} onOpenInvoice={openExistingInvoice} onDeleteSupplementalInvoice={deleteSupplementalInvoice}
       onUploadPaymentSlip={props.onUploadPaymentSlip} onGetPaymentSlipUrl={props.onGetPaymentSlipUrl} onDeletePaymentSlip={props.onDeletePaymentSlip}/>
-    <InvoicePreview value={invoicePreview} settings={props.settings} language={language} payments={invoicePreview ? paymentsFor(invoicePreview.tracking.id, props.payments) : []} invoices={invoicePreview ? props.invoices.filter((invoice) => invoice.trackingId === invoicePreview.tracking.id) : []} onClose={() => setInvoicePreview(null)} onOpenInvoice={(invoice) => setInvoicePreview((current) => current ? { tracking: current.tracking, invoice } : null)} onSaveInvoice={props.onSaveInvoice} onSaveTracking={props.onSaveTracking}/>
+    <InvoicePreview value={invoicePreview} settings={props.settings} language={language} payments={invoicePreview ? paymentsFor(invoicePreview.tracking.id, props.payments) : []} invoices={invoicePreview ? props.invoices.filter((invoice) => invoice.trackingId === invoicePreview.tracking.id) : []} onClose={() => {setInvoicePreview(null);if(!editing)props.onInvoiceBack?.();}} onOpenInvoice={(invoice) => setInvoicePreview((current) => current ? { tracking: current.tracking, invoice } : null)} onSaveInvoice={props.onSaveInvoice} onSaveTracking={props.onSaveTracking}/>
   </div>;
 }
 
@@ -1407,8 +1409,8 @@ function paymentTypeLabel(type: PaymentTransactionType, th: boolean) {
   return labels[type];
 }
 
-function TrackingEditor({ open, item, isNewRecord, settings, packages, users, currentUser, payments, invoices, acknowledgementInvoices, allInvoices, onClose, onSave, onSavePayment, onDeletePayment, onSaveInvoice, onIssueInvoice, onCreateSupplementalInvoice, onCreateTravelerAddition, onOpenInvoice, onDeleteSupplementalInvoice, onUploadPaymentSlip, onGetPaymentSlipUrl, onDeletePaymentSlip }: {
-  open: boolean; item: CustomerTracking | null; isNewRecord: boolean; settings: GlobalSettings; packages: TourPackage[]; users: User[]; currentUser: User; payments: PaymentTransaction[]; invoices: PaymentInvoice[]; acknowledgementInvoices: PaymentInvoice[]; allInvoices: PaymentInvoice[];
+function TrackingEditor({ initialPaymentTab, open, item, isNewRecord, settings, packages, users, currentUser, payments, invoices, acknowledgementInvoices, allInvoices, onClose, onSave, onSavePayment, onDeletePayment, onSaveInvoice, onIssueInvoice, onCreateSupplementalInvoice, onCreateTravelerAddition, onOpenInvoice, onDeleteSupplementalInvoice, onUploadPaymentSlip, onGetPaymentSlipUrl, onDeletePaymentSlip }: {
+  initialPaymentTab?: boolean; open: boolean; item: CustomerTracking | null; isNewRecord: boolean; settings: GlobalSettings; packages: TourPackage[]; users: User[]; currentUser: User; payments: PaymentTransaction[]; invoices: PaymentInvoice[]; acknowledgementInvoices: PaymentInvoice[]; allInvoices: PaymentInvoice[];
   onClose: () => void; onSave: (item: CustomerTracking) => Promise<void>; onSavePayment: (item: PaymentTransaction) => Promise<void>; onDeletePayment: (id: string) => Promise<void>; onSaveInvoice: (item: PaymentInvoice) => Promise<void>;
   onIssueInvoice: (tracking: CustomerTracking, installment: InvoiceInstallment) => Promise<void>;
   onCreateSupplementalInvoice: (tracking: CustomerTracking, draft: { title: string; dueDate: string; note: string; lineItems: SupplementalInvoiceLine[] }) => Promise<void>;
@@ -1421,7 +1423,7 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
 }) {
   const { language } = useI18n();
   const th = language === 'th';
-  const [bookingTab,setBookingTab]=useState('customer');
+  const [bookingTab,setBookingTab]=useState(initialPaymentTab?'payment':'customer');
   const [form, setForm] = useState<CustomerTracking | null>(item);
   const [paymentDraft, setPaymentDraft] = useState<{ type: PaymentTransactionType; invoiceId: string; amount: number; paidAt: string; reference: string; note: string; slipFile: File | null }>({ type: 'ticket_deposit', invoiceId: '', amount: 0, paidAt: isoToday(), reference: '', note: '', slipFile: null });
   const [ackPreview, setAckPreview] = useState<PaymentAcknowledgement | null>(null);

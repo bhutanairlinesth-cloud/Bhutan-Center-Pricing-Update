@@ -19,14 +19,15 @@ import { TourProgramBuilder } from './components/TourProgramBuilder';
 const WORKSPACE_PATHS: Record<Workspace, string> = {
   dashboard: '/admin',
   front: '/admin/pricing',
-  tracking: '/admin/customers',
+  tracking: '/admin/bookings',
   tourProgram: '/admin/tour-programs',
   growth: '/admin/marketing',
   admin: '/admin/settings',
 };
 
+function canonicalPath(path:string){return path.replace(/^\/admin\/customers\/?$/,'/admin/bookings');}
 function workspaceFromPath(pathname: string): Workspace {
-  const path = pathname.replace(/\/+$/, '') || '/admin';
+  const path = canonicalPath(pathname).replace(/\/+$/, '') || '/admin';
   if (path.startsWith('/admin/pricing') || path.startsWith('/admin/quotations/')) return 'front';
   if (path.startsWith('/admin/customers') || path.startsWith('/admin/bookings/') || path.startsWith('/admin/invoices/') || path.startsWith('/admin/payments/')) return 'tracking';
   if (path.startsWith('/admin/tour-programs')) return 'tourProgram';
@@ -173,6 +174,9 @@ export default function App() {
   const trackingRouteId = detailRoute?.[1]==='bookings' && detailId!=='new' ? detailId : paymentRoute?.trackingId;
   const moduleTab = currentPath.match(/^\/admin\/(quotations|bookings|invoices|payments|receipts)\/?$/)?.[1];
   const [loadError,setLoadError] = useState('');
+  const [dataRevision,setDataRevision]=useState(0);
+  const [refreshing,setRefreshing]=useState(false);
+  const refreshLock=React.useRef(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   function notify(message: string, kind: ToastItem['kind'] = 'success') {
@@ -186,7 +190,7 @@ export default function App() {
       next = 'dashboard';
       targetPath = WORKSPACE_PATHS.dashboard;
     }
-    const target = targetPath || WORKSPACE_PATHS[next];
+    const target = canonicalPath(targetPath || WORKSPACE_PATHS[next]);
     setReviewTarget(null);setSavedDocument(null);setReviewMode(false);
     setWorkspace(workspaceFromPath(target));
     if (typeof window === 'undefined') return;
@@ -204,7 +208,9 @@ export default function App() {
     function handlePopState() {
       setReviewTarget(null);setSavedDocument(null);setReviewMode(false);
       const next = workspaceFromPath(window.location.pathname);
-      setCurrentPath(window.location.pathname);
+      const canonical=canonicalPath(window.location.pathname);
+      if(canonical!==window.location.pathname)window.history.replaceState({workspace:next},'',canonical);
+      setCurrentPath(canonical);
       if (next === 'admin' && currentUser?.role !== 'admin') {
         setWorkspace('dashboard');
         setCurrentPath(WORKSPACE_PATHS.dashboard);
@@ -237,9 +243,11 @@ export default function App() {
       setTourPrograms(nextTourPrograms);
       setTourAttractions(nextTourAttractions);
       setTourFestivals(nextTourFestivals);
+      return true;
     } catch (error: any) {
       setLoadError(error?.message || 'โหลดข้อมูลไม่สำเร็จ');
       notify(`${t('error')}: ${error?.message || 'Unknown error'}`, 'error');
+      return false;
     } finally { if (showLoading) setLoading(false); }
   }
 
@@ -265,8 +273,9 @@ export default function App() {
               window.history.replaceState({ workspace: 'dashboard' }, '', WORKSPACE_PATHS.dashboard);
             } else {
               setWorkspace(requested);
-              setCurrentPath(window.location.pathname);
-              window.history.replaceState({ workspace: requested }, '', window.location.pathname);
+              const canonical=canonicalPath(window.location.pathname);
+              setCurrentPath(canonical);
+              window.history.replaceState({ workspace: requested }, '', canonical);
             }
             await loadData(false);
           }
@@ -292,13 +301,14 @@ export default function App() {
     await loadData(false);
     const requested = workspaceFromPath(window.location.pathname);
     const allowed = requested === 'admin' && user.role !== 'admin' ? 'dashboard' : requested;
-    const allowedPath = allowed === requested ? window.location.pathname : WORKSPACE_PATHS.dashboard;
+    const allowedPath = allowed === requested ? canonicalPath(window.location.pathname) : WORKSPACE_PATHS.dashboard;
     setWorkspace(allowed);
     setCurrentPath(allowedPath);
     window.history.replaceState({ workspace: allowed }, '', allowedPath);
   }
 
   async function logout() {
+    if(simulationDirty&&!window.confirm('ออกจากระบบและทิ้งรายการทดลองทั้งหมด?'))return;
     await supabaseAuth.signOut();
     setCurrentUser(null);
     setSavedDocument(null);setReviewTarget(null);setSimulationDirty(false);clearStagingTrackingDrafts();testSlips.clear();delete document.documentElement.dataset.stagingDirty;
@@ -325,8 +335,13 @@ export default function App() {
     set(items=>items.filter(x=>x.id!==id)); changed('ลบจากชุดทดลองเท่านั้น');
   }
   const refresh = async () => {
-    if(simulationDirty&&!window.confirm('คืนค่าข้อมูลจริงและล้างรายการทดลองทั้งหมด?'))return;
-    await loadData(false); clearStagingTrackingDrafts(); testSlips.clear(); setSavedDocument(null);setReviewTarget(null);setSimulationDirty(false);delete document.documentElement.dataset.stagingDirty;notify('โหลดข้อมูลจริงใหม่แล้ว');
+    if(refreshLock.current)return;
+    if(!window.confirm('โหลดข้อมูลจริงใหม่ และทิ้งฟอร์ม / Draft / รายการทดลองที่ยังไม่ได้เก็บทั้งหมด?'))return;
+    refreshLock.current=true;setRefreshing(true);
+    try{
+      if(!await loadData(false)){setLoadError('');return;}
+      clearStagingTrackingDrafts();testSlips.clear();setSavedDocument(null);setReviewTarget(null);setSimulationDirty(false);delete document.documentElement.dataset.stagingDirty;setDataRevision(v=>v+1);notify('โหลดข้อมูลจริงใหม่แล้ว');
+    }finally{refreshLock.current=false;setRefreshing(false);}
   };
   const saveSettings=async(value:GlobalSettings)=>{setSettings(value);changed();};
   const uploadLogo=async(file:File):Promise<string>=>{
@@ -392,13 +407,13 @@ export default function App() {
 
   return <>
     {!currentUser && <Login users={users} onSuccess={loginSuccess}/>} 
-    {currentUser && settings && <UnifiedBackOfficeShell currentUser={currentUser} settings={settings} workspace={workspace} currentPath={currentPath} onNavigate={(next, path) => {setReviewTarget(null);setReviewMode(false);navigateWorkspace(next,path)}} onLogout={logout}>
-      <div style={{padding:'4px 20px',fontSize:11,background:'#f5ead2',color:'#654c15',fontWeight:700,display:'flex',flexWrap:'wrap',gap:10,alignItems:'center'}}>STAGING · ข้อมูลจริง / ทดลองชั่วคราว {simulationDirty && ' · มีข้อมูลทดลอง'} <button type="button" onClick={()=>void refresh()}>คืนค่าข้อมูลจริง</button></div>
+    {currentUser && settings && <UnifiedBackOfficeShell key={dataRevision} currentUser={currentUser} settings={settings} workspace={workspace} currentPath={currentPath} onNavigate={(next, path) => {setReviewTarget(null);setReviewMode(false);navigateWorkspace(next,path)}} onLogout={logout}>
+      <div style={{padding:'4px 20px',fontSize:11,background:'#f5ead2',color:'#654c15',fontWeight:700,display:'flex',flexWrap:'wrap',gap:10,alignItems:'center'}}>STAGING · ข้อมูลจริง / ทดลองชั่วคราว {simulationDirty && ' · มีข้อมูลทดลอง'} <button type="button" disabled={refreshing} onClick={()=>void refresh()}>{refreshing?'กำลังโหลดข้อมูล':'คืนค่าข้อมูลจริง'}</button></div>
       {workspace === 'dashboard' && (reviewMode || moduleTab) && <ReviewHub key={moduleTab || 'all'} initialTab={moduleTab || 'bookings'} trackings={trackings} invoices={invoices} payments={payments} quotations={quotations} onRefresh={()=>void refresh()} onCreate={()=>navigateWorkspace(moduleTab==='quotations'?'front':'tracking',moduleTab==='quotations'?'/admin/quotations/new':'/admin/bookings/new')} onAgentRate={()=>navigateWorkspace('front','/admin/quotations/agent-rate')} onOpen={row=>{if(row.quotationId||row.receiptPaymentId){setSavedDocument(row);return;}if(row.invoiceId){navigateWorkspace('tracking','/admin/invoices/'+encodeURIComponent(row.invoiceId));return;}if(moduleTab==='payments'){navigateWorkspace('tracking','/admin/payments/'+encodeURIComponent(row.id));return;}if(row.trackingId)navigateWorkspace('tracking','/admin/bookings/'+encodeURIComponent(row.trackingId));}}/>}
       {workspace === 'dashboard' && !reviewMode && !moduleTab && <DesignerDashboard user={currentUser} trackings={trackings} quotations={quotations} onNavigate={path=>navigateWorkspace(workspaceFromPath(path),path)} onBooking={id=>navigateWorkspace('tracking','/admin/bookings/'+encodeURIComponent(id))}/>} 
       {workspace === 'front' && <FrontOffice key={currentPath} embedded initialAgentRate={currentPath.endsWith('/agent-rate')} onReturnToQuotations={()=>navigateWorkspace('dashboard','/admin/quotations')} settings={settings} packages={packages} currentUser={currentUser} onSaveQuotation={saveQuotation} onOpenDashboard={() => navigateWorkspace('dashboard')} onOpenTracking={() => navigateWorkspace('tracking')} onOpenAdmin={() => navigateWorkspace('admin')} onLogout={logout}/>} 
       {workspace === 'tourProgram' && <TourProgramBuilder currentUser={currentUser} trackings={trackings} programs={tourPrograms} attractions={tourAttractions} festivals={tourFestivals} onSave={saveTourProgram} onDelete={deleteTourProgram} onSaveAttraction={saveTourAttraction} onDeleteAttraction={deleteTourAttraction} onSaveFestival={saveTourFestival} onDeleteFestival={deleteTourFestival}/>} 
-      {workspace === 'tracking' && <CustomerTrackingWorkspace key={currentPath} initialNewBooking={currentPath==='/admin/bookings/new'} initialTrackingId={trackingRouteId} initialInvoiceId={invoiceRouteId} initialPaymentTab={Boolean(paymentRoute)} onBookingBack={()=>navigateWorkspace('dashboard',detailRoute?.[1]==='payments'?'/admin/payments':'/admin/bookings')} onInvoiceBack={invoiceRouteId?()=>navigateWorkspace('dashboard','/admin/invoices'):undefined} settings={settings} packages={packages} users={users} currentUser={currentUser} trackings={trackings} invoices={invoices} payments={payments} quotations={quotations} onSaveQuotation={saveQuotation} onDeleteQuotation={deleteQuotation} onBack={() => navigateWorkspace('dashboard')} onOpenAdmin={() => navigateWorkspace('admin')} onLogout={logout} onSaveTracking={saveTracking} onDeleteTracking={deleteTracking} onSaveInvoice={saveInvoice} onDeleteInvoice={deleteInvoice} onSavePayment={savePayment} onDeletePayment={deletePayment} onUploadPaymentSlip={uploadPaymentSlip} onGetPaymentSlipUrl={getPaymentSlipUrl} onDeletePaymentSlip={deletePaymentSlip}/>} 
+      {workspace === 'tracking' && detailRoute && detailId!=='new' && (detailRoute[1]==='bookings'?!trackings.some(t=>t.id===detailId):detailRoute[1]==='payments'?!paymentRoute||!trackings.some(t=>t.id===paymentRoute.trackingId):!invoices.some(i=>i.id===detailId&&trackings.some(t=>t.id===i.trackingId))) ? <section className="bo-list-page"><h1>ไม่พบรายการที่ต้องการ</h1><p>รายการอาจถูกลบหรือเป็นข้อมูลทดลองที่หมดอายุแล้ว</p><button type="button" className="bo-primary-btn" onClick={()=>navigateWorkspace('dashboard','/admin/'+detailRoute[1])}>กลับหน้ารายการ</button></section> : workspace === 'tracking' && <CustomerTrackingWorkspace key={currentPath} initialNewBooking={currentPath==='/admin/bookings/new'} initialTrackingId={trackingRouteId} initialInvoiceId={invoiceRouteId} initialPaymentTab={Boolean(paymentRoute)} onBookingBack={()=>navigateWorkspace('dashboard',detailRoute?.[1]==='payments'?'/admin/payments':'/admin/bookings')} onInvoiceBack={invoiceRouteId?()=>navigateWorkspace('dashboard','/admin/invoices'):undefined} settings={settings} packages={packages} users={users} currentUser={currentUser} trackings={trackings} invoices={invoices} payments={payments} quotations={quotations} onSaveQuotation={saveQuotation} onDeleteQuotation={deleteQuotation} onBack={() => navigateWorkspace('dashboard')} onOpenAdmin={() => navigateWorkspace('admin')} onLogout={logout} onSaveTracking={saveTracking} onDeleteTracking={deleteTracking} onSaveInvoice={saveInvoice} onDeleteInvoice={deleteInvoice} onSavePayment={savePayment} onDeletePayment={deletePayment} onUploadPaymentSlip={uploadPaymentSlip} onGetPaymentSlipUrl={getPaymentSlipUrl} onDeletePaymentSlip={deletePaymentSlip}/>} 
       {workspace === 'admin' && currentUser.role === 'admin' && <Admin
         key={currentPath} embedded settings={settings} hotels={hotels} packages={packages} users={users} trackings={trackings} invoices={invoices} payments={payments} currentUser={currentUser} mode={database.mode}
         onBack={() => navigateWorkspace('dashboard')} onOpenTracking={() => navigateWorkspace('tracking')} onLogout={logout} onRefresh={refresh}

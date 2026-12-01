@@ -64,6 +64,26 @@ function paymentAccountSnapshot(settings: GlobalSettings, type: PaymentAccountTy
     paymentQrUrl: settings.companyPaymentQrUrl ?? '',
   };
 }
+function receiptBahtText(amount: number): string {
+  const satang = Math.round((amount + Number.EPSILON) * 100);
+  if (!Number.isSafeInteger(satang) || satang < 0) return '—';
+  const digits = ['ศูนย์','หนึ่ง','สอง','สาม','สี่','ห้า','หก','เจ็ด','แปด','เก้า'];
+  const units = ['', 'สิบ', 'ร้อย', 'พัน', 'หมื่น', 'แสน'];
+  function read(n: number, hasHigher = false): string {
+    if (n >= 1000000) return read(Math.floor(n / 1000000), hasHigher) + 'ล้าน' + read(n % 1000000, true);
+    const str = String(n);
+    return Array.from(str).map((ch, i) => {
+      const d = Number(ch), p = str.length - i - 1;
+      if (!d) return '';
+      if (p === 0 && d === 1 && (i > 0 || hasHigher)) return 'เอ็ด';
+      if (p === 1 && d === 1) return 'สิบ';
+      if (p === 1 && d === 2) return 'ยี่สิบ';
+      return digits[d] + units[p];
+    }).join('');
+  }
+  const baht = Math.floor(satang / 100), fraction = satang % 100;
+  return (baht ? read(baht) : 'ศูนย์') + 'บาท' + (fraction ? read(fraction) + 'สตางค์' : 'ถ้วน');
+}
 function roundMoney(value: number) { return Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100; }
 const paymentTypes: PaymentTransactionType[] = ['ticket_deposit', 'package_balance', 'full_payment', 'supplemental', 'refund', 'other'];
 function newFlightSegment(): CustomerFlightSegment {
@@ -2434,25 +2454,31 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
               {payment.slipFileName && <small title={payment.slipFileName}>{payment.slipFileName}</small>}
             </div>
             <div className="payment-ack-actions">
-              {payment.type === 'package_balance' && <span className="payment-ack-action-label">{th ? 'เอกสารยืนยันการรับเงิน' : 'Payment acknowledgement'}</span>}
+              {payment.type === 'package_balance' && <span className="payment-ack-action-label">{th ? 'ใบเสร็จรับเงิน' : 'Receipt'}</span>}
               {payment.type === 'package_balance' && !payment.paymentConfirmation?.acknowledgement && <select aria-label={th ? 'ยืนยันบัญชีที่รับเงินจริง' : 'Verify receiving account'} disabled={Boolean(paymentBusy)} value={payment.paymentConfirmation?.destination || ''} onChange={(e) => { if (e.target.value) void confirmExistingDestination(payment, e.target.value as ActualPaymentDestination); }}><option value="" disabled>{th ? 'ยืนยันบัญชี' : 'Verify account'}</option><option value="owner_transfer">{th ? 'เจ้านาย' : 'Owner transfer'}</option><option value="company_transfer">{th ? 'บริษัท' : 'Company transfer'}</option><option value="card_or_other">{th ? 'บัตร / อื่น ๆ' : 'Card / other'}</option></select>}
-              {payment.type === 'package_balance' && payment.paymentConfirmation?.destination === 'owner_transfer' && payment.amount > 0 && payment.paidAt && <button type="button" className="slip-view-button payment-ack-issue" disabled={Boolean(paymentBusy)} onClick={() => void issueAcknowledgement(payment)}><FileCheck2/><span>{payment.paymentConfirmation?.acknowledgement ? (th ? 'ดูเอกสาร PDF' : 'View PDF') : (th ? 'ออกเอกสารรับเงิน' : 'Issue acknowledgement')}</span></button>}
+              {payment.type === 'package_balance' && payment.paymentConfirmation?.destination === 'owner_transfer' && payment.amount > 0 && payment.paidAt && <button type="button" className="slip-view-button payment-ack-issue" disabled={Boolean(paymentBusy)} onClick={() => void issueAcknowledgement(payment)}><FileCheck2/><span>{payment.paymentConfirmation?.acknowledgement ? (th ? 'ดูเอกสาร PDF' : 'View PDF') : (th ? 'ออกใบเสร็จรับเงิน' : 'Issue receipt')}</span></button>}
               <button type="button" className="danger" disabled={Boolean(paymentBusy) || Boolean(payment.paymentConfirmation?.acknowledgement)} title={payment.paymentConfirmation?.acknowledgement ? (th ? 'ออกเอกสารแล้ว ไม่สามารถลบจากหน้านี้' : 'Issued document: deletion disabled here') : undefined} onClick={() => window.confirm(th ? 'ลบรายการรับชำระนี้และไฟล์สลิป?' : 'Delete this payment and its slip?') && onDeletePayment(payment.id)}><Trash2/></button>
             </div>
           </div>) : <div className="payment-ledger-empty">{th ? 'ยังไม่มีประวัติรับชำระ' : 'No payment transactions yet'}</div>}
           <div className="payment-ledger-total"><span>{th ? 'รับชำระรวม' : 'Total received'}</span><strong>{formatTHB(totalPaid, language)}</strong><span>{th ? 'ยอดคงเหลือ' : 'Balance'}</span><strong>{formatTHB(Math.max(0, receivableTotal - totalPaid), language)}</strong></div>
         </div>
         {ackPreview && <div className="payment-ack-preview">
-          <div className="payment-ack-toolbar"><strong>{th ? 'เอกสารยืนยันการรับชำระเงิน' : 'Payment acknowledgement'}</strong><button type="button" className="secondary-button" onClick={() => setAckPreview(null)}><X/>{th ? 'ปิด' : 'Close'}</button><button type="button" className="primary-button" onClick={() => void printElementAsA4('payment-ack-print-area', ackPreview.number)}><Download/>{th ? 'พิมพ์ / บันทึก PDF A4' : 'Print / Save A4 PDF'}</button></div>
+          <div className="payment-ack-toolbar"><strong>{th ? 'ใบเสร็จรับเงิน' : 'Receipt'}</strong><button type="button" className="secondary-button" onClick={() => setAckPreview(null)}><X/>{th ? 'ปิด' : 'Close'}</button><button type="button" className="primary-button" onClick={() => void printElementAsA4('payment-ack-print-area', ackPreview.number)}><Download/>{th ? 'พิมพ์ / บันทึก PDF A4' : 'Print / Save A4 PDF'}</button></div>
           <article id="payment-ack-print-area" className="payment-ack-sheet">
-            <header><div className="payment-ack-brand">BHUTAN CENTER</div><div><span>PAYMENT ACKNOWLEDGEMENT</span><h2>{th ? 'เอกสารยืนยันการรับชำระเงิน' : 'Payment confirmation'}</h2></div></header>
+            <header><div className="payment-ack-brand">BHUTAN CENTER</div><div><h2>ใบเสร็จรับเงิน</h2><span>RECEIPT</span></div></header>
             <div className="payment-ack-meta"><div><small>{th ? 'เลขที่เอกสาร' : 'Reference'}</small><b>{ackPreview.number}</b></div><div><small>{th ? 'วันที่ออกเอกสาร' : 'Issue date'}</small><b>{formatDate(ackPreview.issuedAt, language)}</b></div></div>
             <div className="payment-ack-meta"><div><small>{th ? 'ได้รับชำระเงินจาก' : 'Received from'}</small><b>{ackPreview.customerName}</b></div><div><small>{th ? 'อ้างอิง Invoice 2 (ถ้ามี)' : 'Invoice 2 reference (if available)'}</small><b>{ackPreview.invoiceNo || '—'}</b></div></div>
             <p>{ackPreview.packageName}{ackPreview.travelDate ? ' · ' + formatDate(ackPreview.travelDate, language) : ''}</p>
-            <div className="payment-ack-amount"><small>{th ? 'ชำระค่าแพ็กเกจท่องเที่ยวส่วนที่เหลือ งวดที่ 2 (เฉพาะยอดโอนรายการนี้)' : 'Tour package balance — Payment 2 (this transfer only)'}</small><strong>{formatTHB(ackPreview.amount, language)}</strong></div>
+            <div style={{border:'1px solid #aaa',margin:'20px 0',color:'#222'}}>
+              <div style={{display:'grid',gridTemplateColumns:'minmax(0,1fr) minmax(110px,32%)',background:'#f2f2f2',padding:'10px',fontWeight:700,borderBottom:'1px solid #aaa'}}><span>รายการ / Description</span><span style={{textAlign:'right'}}>จำนวนเงิน (บาท)</span></div>
+              <div style={{display:'grid',gridTemplateColumns:'minmax(0,1fr) minmax(110px,32%)',padding:'14px 10px',borderBottom:'1px solid #aaa'}}><span>{th ? 'ค่าแพ็กเกจท่องเที่ยวส่วนที่เหลือ งวดที่ 2' : 'Tour package balance — Payment 2'}</span><span style={{textAlign:'right'}}>{ackPreview.amount.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}</span></div>
+              <div style={{display:'grid',gridTemplateColumns:'minmax(0,1fr) minmax(110px,32%)',padding:'12px 10px',fontWeight:700,borderBottom:'1px solid #aaa'}}><span>รวมเงินทั้งสิ้น / Total</span><span style={{textAlign:'right'}}>{ackPreview.amount.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}</span></div>
+              <div style={{padding:'12px 10px',textAlign:'center',fontWeight:700}}>({receiptBahtText(ackPreview.amount)})</div>
+            </div>
             <div className="payment-ack-meta"><div><small>{th ? 'วันที่ได้รับเงินจริง' : 'Date received'}</small><b>{formatDate(ackPreview.paidAt, language)}</b></div><div><small>{th ? 'วิธีชำระ' : 'Payment method'}</small><b>{th ? 'โอนเงินผ่านธนาคาร' : 'Bank transfer'}</b></div></div>
             <div className="payment-ack-meta"><div><small>{th ? 'ผู้รับเงิน / บัญชีปลายทาง' : 'Actual recipient / account'}</small><b>{ackPreview.accountName}</b><span>{ackPreview.bankName} · •••• {ackPreview.accountLast4}</span></div><div><small>{th ? 'อ้างอิงการโอน' : 'Transfer reference'}</small><b>{ackPreview.reference || '—'}</b></div></div>
-            <footer>{th ? 'เอกสารยืนยันการได้รับเงินตามรายการข้างต้นเท่านั้น ไม่ใช่ใบกำกับภาษีหรือใบเสร็จรับเงินของบริษัท และไม่ยืนยันว่าชำระครบทั้งแพ็กเกจ' : 'Acknowledges the payment above only. Not a tax invoice or company receipt; does not certify full settlement of the package.'}</footer>
+            <div style={{display:'flex',justifyContent:'flex-end',marginTop:32,breakInside:'avoid'}}><div style={{textAlign:'center',width:240}}><div style={{marginBottom:32}}>ได้รับเงินตามรายการข้างต้นเรียบร้อยแล้ว</div><div style={{borderBottom:'1px dotted #555',marginBottom:8}}/><div>({ackPreview.accountName})</div><div>ผู้รับเงิน / Receiver</div></div></div>
+            <footer>{th ? 'ใบเสร็จรับเงินนี้รับรองเฉพาะยอดรับเงินจริงตามรายการข้างต้น โดยผู้รับเงินตามที่ระบุ ไม่ใช่ใบกำกับภาษีหรือใบเสร็จรับเงินของบริษัท และไม่รับรองการชำระครบทั้งแพ็กเกจ' : 'Acknowledges the payment above only. Not a tax invoice or company receipt; does not certify full settlement of the package.'}</footer>
           </article>
         </div>}
       </WorkflowSection>

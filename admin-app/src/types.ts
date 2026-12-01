@@ -508,6 +508,14 @@ export interface PaymentAcknowledgement {
   invoiceNo: string;
   packageName: string;
   travelDate: string;
+  /** Optional frozen receipt details; older issued documents remain readable. */
+  travelEndDate?: string;
+  passengerCount?: number;
+  hotelCategory?: string;
+  customerAddress?: string;
+  customerPhone?: string;
+  customerEmail?: string;
+  issuerName?: string;
   paidAt: string;
   amount: number;
   reference: string;

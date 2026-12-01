@@ -13,7 +13,7 @@ import {
 } from '../types';
 import { LanguageSwitch, useI18n } from '../i18n';
 import { calculateGroupTLBreakdown, calculatePrice, normalizeAdditionalCharges } from '../utils/pricing';
-import { formatDate, formatNumber, formatTHB, makeId } from '../utils/format';
+import { formatDate, formatNumber, formatTHB, makeId, thaiBahtText } from '../utils/format';
 import { printElementAsA4 } from '../utils/printA4';
 import { Brand } from './Brand';
 import { EmptyState, Modal } from './Ui';
@@ -1860,6 +1860,8 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
     const acknowledgement: PaymentAcknowledgement = {
       number: 'PA-' + payment.paidAt.slice(0,4) + '-' + payment.id.replace(/^pay_/, '').toUpperCase(),
       issuedAt: isoToday(), customerName: item.customerName, invoiceNo: invoice?.invoiceNo || '', packageName: item.packageName || '', travelDate: item.travelStartDate || '',
+      travelEndDate: item.travelEndDate || '', passengerCount: item.passengerCount, hotelCategory: item.hotelCategory,
+      customerAddress: item.invoiceAddress || '', customerPhone: item.phone || '', customerEmail: item.email || '', issuerName: currentUser.name || '',
       paidAt: payment.paidAt, amount: payment.amount, reference: payment.reference || '',
       bankName: confirmation.bankName, accountName: confirmation.accountName, accountLast4: confirmation.accountLast4,
     };
@@ -2444,15 +2446,21 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
         </div>
         {ackPreview && <div className="payment-ack-preview">
           <div className="payment-ack-toolbar"><strong>{th ? 'เอกสารยืนยันการรับชำระเงิน' : 'Payment acknowledgement'}</strong><button type="button" className="secondary-button" onClick={() => setAckPreview(null)}><X/>{th ? 'ปิด' : 'Close'}</button><button type="button" className="primary-button" onClick={() => void printElementAsA4('payment-ack-print-area', ackPreview.number)}><Download/>{th ? 'พิมพ์ / บันทึก PDF A4' : 'Print / Save A4 PDF'}</button></div>
-          <article id="payment-ack-print-area" className="payment-ack-sheet">
-            <header><div className="payment-ack-brand">BHUTAN CENTER</div><div><span>PAYMENT ACKNOWLEDGEMENT</span><h2>{th ? 'เอกสารยืนยันการรับชำระเงิน' : 'Payment confirmation'}</h2></div></header>
-            <div className="payment-ack-meta"><div><small>{th ? 'เลขที่เอกสาร' : 'Reference'}</small><b>{ackPreview.number}</b></div><div><small>{th ? 'วันที่ออกเอกสาร' : 'Issue date'}</small><b>{formatDate(ackPreview.issuedAt, language)}</b></div></div>
-            <div className="payment-ack-meta"><div><small>{th ? 'ได้รับชำระเงินจาก' : 'Received from'}</small><b>{ackPreview.customerName}</b></div><div><small>{th ? 'อ้างอิง Invoice 2 (ถ้ามี)' : 'Invoice 2 reference (if available)'}</small><b>{ackPreview.invoiceNo || '—'}</b></div></div>
-            <p>{ackPreview.packageName}{ackPreview.travelDate ? ' · ' + formatDate(ackPreview.travelDate, language) : ''}</p>
-            <div className="payment-ack-amount"><small>{th ? 'ชำระค่าแพ็กเกจท่องเที่ยวส่วนที่เหลือ งวดที่ 2 (เฉพาะยอดโอนรายการนี้)' : 'Tour package balance — Payment 2 (this transfer only)'}</small><strong>{formatTHB(ackPreview.amount, language)}</strong></div>
-            <div className="payment-ack-meta"><div><small>{th ? 'วันที่ได้รับเงินจริง' : 'Date received'}</small><b>{formatDate(ackPreview.paidAt, language)}</b></div><div><small>{th ? 'วิธีชำระ' : 'Payment method'}</small><b>{th ? 'โอนเงินผ่านธนาคาร' : 'Bank transfer'}</b></div></div>
-            <div className="payment-ack-meta"><div><small>{th ? 'ผู้รับเงิน / บัญชีปลายทาง' : 'Actual recipient / account'}</small><b>{ackPreview.accountName}</b><span>{ackPreview.bankName} · •••• {ackPreview.accountLast4}</span></div><div><small>{th ? 'อ้างอิงการโอน' : 'Transfer reference'}</small><b>{ackPreview.reference || '—'}</b></div></div>
-            <footer>{th ? 'เอกสารยืนยันการได้รับเงินตามรายการข้างต้นเท่านั้น ไม่ใช่ใบกำกับภาษีหรือใบเสร็จรับเงินของบริษัท และไม่ยืนยันว่าชำระครบทั้งแพ็กเกจ' : 'Acknowledges the payment above only. Not a tax invoice or company receipt; does not certify full settlement of the package.'}</footer>
+          <article id="payment-ack-print-area" className="payment-ack-sheet payment-receipt-paper">
+            <header className="receipt-heading"><Brand/><h2>{th ? 'ใบรับเงิน' : 'Payment receipt'}</h2><p>{th ? 'PAYMENT ACKNOWLEDGEMENT' : 'ใบรับเงิน'}</p></header>
+            <section className="receipt-info">
+              <dl className="receipt-customer"><div><dt>Customer Name</dt><dd>{ackPreview.customerName}</dd></div><div><dt>ATTN</dt><dd>{ackPreview.customerName}</dd></div>{ackPreview.customerAddress && <div><dt>Address</dt><dd>{ackPreview.customerAddress}</dd></div>}{ackPreview.customerPhone && <div><dt>Tel.</dt><dd>{ackPreview.customerPhone}</dd></div>}{ackPreview.customerEmail && <div><dt>Email</dt><dd>{ackPreview.customerEmail}</dd></div>}</dl>
+              <dl className="receipt-document"><div><dt>Page</dt><dd>1/1</dd></div><div><dt>{th ? 'วันที่ออกเอกสาร' : 'Issue date'}</dt><dd>{formatDate(ackPreview.issuedAt, language)}</dd></div>{ackPreview.issuerName && <div><dt>Issuer</dt><dd>{ackPreview.issuerName}</dd></div>}<div><dt>{th ? 'วันที่รับเงิน' : 'Received date'}</dt><dd>{formatDate(ackPreview.paidAt, language)}</dd></div>{ackPreview.invoiceNo && <div><dt>Invoice 2</dt><dd>{ackPreview.invoiceNo}</dd></div>}</dl>
+            </section>
+            <div className="receipt-reference"><span>{th ? 'เลขที่ใบรับเงิน' : 'Receipt reference'}</span><b>{ackPreview.number}</b></div>
+            <table className="receipt-line-table">
+              <colgroup><col style={{width:'13%'}}/><col style={{width:'47%'}}/><col style={{width:'19%'}}/><col style={{width:'21%'}}/></colgroup>
+              <thead><tr><th>{th ? 'จำนวน' : 'Qty'}</th><th>{th ? 'รายการ' : 'Description'}</th><th>{th ? 'หน่วยละ' : 'Unit price'}</th><th>{th ? 'จำนวนเงิน' : 'Amount'}</th></tr></thead>
+              <tbody><tr><td>1</td><td><b>{th ? 'ค่าแพ็กเกจท่องเที่ยวส่วนที่เหลือ — งวดที่ 2' : 'Tour package balance — Payment 2'}</b>{ackPreview.travelDate && <span className="receipt-detail">{formatDate(ackPreview.travelDate, language)}{ackPreview.travelEndDate ? ' – ' + formatDate(ackPreview.travelEndDate, language) : ''}</span>}{ackPreview.packageName && <span className="receipt-detail">{ackPreview.packageName}{ackPreview.hotelCategory ? ' · ' + ackPreview.hotelCategory : ''}</span>}{!!ackPreview.passengerCount && <span className="receipt-detail">{ackPreview.passengerCount} {th ? 'ท่าน' : 'pax'}</span>}</td><td>{formatNumber(ackPreview.amount, 2)}</td><td>{formatNumber(ackPreview.amount, 2)}</td></tr></tbody>
+            </table>
+            <div className="receipt-total"><div className="receipt-words"><small>{th ? 'จำนวนเงินตัวอักษร' : 'Amount in words (TH)'}</small><b>({thaiBahtText(ackPreview.amount)})</b></div><div className="receipt-total-value"><span>{th ? 'รวมเงินที่ได้รับ' : 'Total received'} (THB)</span><strong>{formatNumber(ackPreview.amount, 2)}</strong></div></div>
+            <section className="receipt-settlement"><div className="receipt-account"><b>{th ? 'รับชำระโดยการโอนเงิน' : 'Received by bank transfer'}</b><div>{ackPreview.bankName}</div><div>{ackPreview.accountName}</div><div>{th ? 'เลขที่บัญชี' : 'Account'}: •••• {ackPreview.accountLast4}</div>{ackPreview.reference && <div className="receipt-detail">{th ? 'อ้างอิงการโอน' : 'Transfer reference'}: {ackPreview.reference}</div>}</div><div className="receipt-signature"><div className="receipt-signature-line"/><div>{th ? 'ผู้รับเงิน' : 'Received by'}</div><span>({ackPreview.accountName})</span></div></section>
+            <footer>{th ? 'ใบรับเงินฉบับนี้ยืนยันเฉพาะยอดโอนที่ได้รับตามรายการข้างต้น ไม่ใช่ใบกำกับภาษีหรือใบเสร็จรับเงินของบริษัท' : 'Acknowledges this transfer only. Not a tax invoice or company-issued receipt.'}</footer>
           </article>
         </div>}
       </WorkflowSection>

@@ -5196,3 +5196,48 @@ textarea{min-height:74px}
   .payment-ledger-acknowledgements .payment-ledger-balance-row .payment-ack-actions{grid-column:1/-1;grid-row:5}
   .payment-ack-action-label{flex-basis:100%}
 }
+
+/* Traditional A4 payment receipt; isolated from the company invoice template. */
+#payment-ack-print-area.payment-receipt-paper{width:100%;max-width:794px;min-height:0;padding:28px 36px 34px;font-size:13px;line-height:1.55;color:#202020;background:#fff;box-sizing:border-box;border:1px solid #dedede;border-radius:0}
+.payment-receipt-paper .receipt-heading{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:0;margin:0 0 22px;border:0;text-align:center}
+.payment-receipt-paper .receipt-heading .brand{max-width:220px;justify-content:center;margin:0 auto 6px;min-height:0}
+.payment-receipt-paper .receipt-heading .brand img{max-width:200px;max-height:72px;width:auto;height:auto;object-fit:contain}
+.payment-receipt-paper .receipt-heading h2{font-size:23px;line-height:1.35;margin:0;color:#151515}
+.payment-receipt-paper .receipt-heading p{font-size:10px;letter-spacing:1px;color:#555;margin:0}
+.payment-receipt-paper .receipt-info{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:18px;margin:0 0 16px;align-items:start}
+.payment-receipt-paper .receipt-info dl{margin:0;min-width:0}
+.payment-receipt-paper .receipt-info dl>div{display:grid;grid-template-columns:minmax(75px,.9fr) minmax(0,1.2fr);gap:7px;padding:2px 0}
+.payment-receipt-paper .receipt-info dt{font-weight:700}
+.payment-receipt-paper .receipt-info dd{margin:0;overflow-wrap:anywhere}
+.payment-receipt-paper .receipt-reference{display:flex;flex-wrap:wrap;gap:6px 12px;margin:0 0 9px;font-size:11px;overflow-wrap:anywhere}
+.payment-receipt-paper .receipt-reference b{font-weight:600;min-width:0}
+.payment-receipt-paper .receipt-line-table{border-collapse:collapse;width:100%;table-layout:fixed;text-align:left;font-size:13px;color:#202020;margin:0}
+.payment-receipt-paper .receipt-line-table th{padding:8px 5px;border-top:2px solid #252525;border-bottom:1px solid #252525;background:#fff;font-weight:700}
+.payment-receipt-paper .receipt-line-table td{padding:18px 5px 10px;vertical-align:top;overflow-wrap:anywhere;height:156px}
+.payment-receipt-paper .receipt-line-table th:nth-child(n+3),.payment-receipt-paper .receipt-line-table td:nth-child(n+3){text-align:right;font-variant-numeric:tabular-nums}
+.payment-receipt-paper .receipt-detail{display:block;font-size:12px;font-weight:400;margin-top:4px;overflow-wrap:anywhere}
+.payment-receipt-paper .receipt-total{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:12px;align-items:center;border-top:1px solid #252525;border-bottom:2px solid #252525;padding:10px 4px;margin:0}
+.payment-receipt-paper .receipt-words{display:grid;gap:3px}
+.payment-receipt-paper .receipt-words small{font-size:11px;color:#666}
+.payment-receipt-paper .receipt-words b{font-size:14px;line-height:1.6}
+.payment-receipt-paper .receipt-total-value{display:grid;gap:3px;text-align:right}
+.payment-receipt-paper .receipt-total-value span{font-size:11px;color:#333}
+.payment-receipt-paper .receipt-total-value strong{font-size:18px;color:#151515;font-variant-numeric:tabular-nums}
+.payment-receipt-paper .receipt-settlement{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:24px;margin-top:33px;align-items:start}
+.payment-receipt-paper .receipt-account{overflow-wrap:anywhere}
+.payment-receipt-paper .receipt-signature{padding-top:30px;text-align:center}
+.payment-receipt-paper .receipt-signature-line{border-bottom:1px dotted #333;margin:0 auto 6px;max-width:230px}
+.payment-receipt-paper .receipt-signature span{font-size:12px}
+.payment-receipt-paper footer{font-size:10px;color:#555;border-top:1px solid #ccc;padding-top:10px;margin:28px 0 0;line-height:1.6}
+@media(max-width:620px){#payment-ack-print-area.payment-receipt-paper{padding:16px 12px;font-size:12px}.payment-receipt-paper .receipt-info,.payment-receipt-paper .receipt-settlement{grid-template-columns:1fr;gap:12px}.payment-receipt-paper .receipt-line-table{font-size:11px}.payment-receipt-paper .receipt-line-table td{height:110px;padding:12px 3px}.payment-receipt-paper .receipt-line-table th{padding:6px 3px}.payment-receipt-paper .receipt-total{grid-template-columns:1fr}.payment-receipt-paper .receipt-total-value{border-top:1px solid #ddd;padding-top:6px}.payment-receipt-paper .receipt-signature{padding-top:25px}}
+@media print{
+ .a4-native-print-root #payment-ack-print-area.payment-receipt-paper{width:210mm!important;max-width:210mm!important;min-height:0!important;height:auto!important;padding:14mm 17mm 12mm!important;margin:0!important;border:0!important;font-size:11pt!important;box-sizing:border-box!important}
+ .a4-native-print-root .payment-receipt-paper .receipt-heading .brand.has-uploaded-logo img{max-width:58mm!important;max-height:22mm!important;object-position:center!important}
+ .a4-native-print-root .payment-receipt-paper .receipt-info{grid-template-columns:1.25fr 1fr!important}
+ .a4-native-print-root .payment-receipt-paper .receipt-settlement{grid-template-columns:1.1fr 1fr!important}
+ .a4-native-print-root .payment-receipt-paper .receipt-total{grid-template-columns:1.35fr 1fr!important}
+ .a4-native-print-root .payment-receipt-paper .receipt-total-value{border:0!important}
+ .a4-native-print-root .payment-receipt-paper .receipt-line-table{font-size:10.5pt!important}
+ .a4-native-print-root .payment-receipt-paper .receipt-line-table td{height:48mm!important}
+ .a4-native-print-root .payment-receipt-paper .receipt-heading,.a4-native-print-root .payment-receipt-paper .receipt-info,.a4-native-print-root .payment-receipt-paper .receipt-total,.a4-native-print-root .payment-receipt-paper .receipt-settlement{break-inside:avoid}
+}

@@ -35,3 +35,28 @@ export function formatDate(value: string | Date, language: Language): string {
     day: 'numeric', month: 'long', year: 'numeric',
   }).format(date);
 }
+
+/** Thai currency words. Round to satang once, then read integer digits. */
+export function thaiBahtText(amount: number): string {
+  const satangTotal = Math.round((amount + Number.EPSILON) * 100);
+  if (!Number.isSafeInteger(satangTotal) || satangTotal < 0) return '';
+  const digit = ['ศูนย์','หนึ่ง','สอง','สาม','สี่','ห้า','หก','เจ็ด','แปด','เก้า'];
+  const place = ['','สิบ','ร้อย','พัน','หมื่น','แสน'];
+  function readInteger(n: number, prior = false): string {
+    if (n >= 1000000) {
+      const high = Math.floor(n / 1000000), low = n % 1000000;
+      return readInteger(high, prior) + 'ล้าน' + (low ? readInteger(low, true) : '');
+    }
+    if (n === 0) return digit[0];
+    return String(n).split('').map((s, index, digits) => {
+      const d = Number(s), p = digits.length - index - 1;
+      if (!d) return '';
+      if (p === 0 && d === 1 && (n > 1 || prior)) return 'เอ็ด';
+      if (p === 1 && d === 1) return 'สิบ';
+      if (p === 1 && d === 2) return 'ยี่สิบ';
+      return digit[d] + place[p];
+    }).join('');
+  }
+  const baht = Math.floor(satangTotal / 100), satang = satangTotal % 100;
+  return (baht || !satang ? readInteger(baht) + 'บาท' : '') + (satang ? readInteger(satang) + 'สตางค์' : 'ถ้วน');
+}

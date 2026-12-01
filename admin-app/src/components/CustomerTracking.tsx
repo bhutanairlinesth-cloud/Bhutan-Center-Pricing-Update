@@ -101,20 +101,22 @@ function flightSegmentsReady(item: CustomerTracking) {
 }
 type AgentVatMode = 'none' | 'total_package' | 'service_split';
 
-const TRACKING_DRAFT_PREFIX = 'bhutan_customer_tracking_draft_v1:';
+const TRACKING_DRAFT_PREFIX = 'bhutan_staging_tracking_draft_v2:';
+const stagingDrafts = new Map<string,string>();
 const NEW_TRACKING_DRAFT_KEY = `${TRACKING_DRAFT_PREFIX}new`;
 interface TrackingDraftEnvelope {
   data: CustomerTracking;
   savedAt: string;
   mode: 'new' | 'edit';
 }
+export function clearStagingTrackingDrafts() { stagingDrafts.clear(); }
 function trackingDraftKey(id: string, isNew: boolean) {
   return isNew ? NEW_TRACKING_DRAFT_KEY : `${TRACKING_DRAFT_PREFIX}${id}`;
 }
 function readTrackingDraft(key: string): TrackingDraftEnvelope | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = stagingDrafts.get(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as TrackingDraftEnvelope;
     return parsed?.data?.id ? parsed : null;
@@ -123,13 +125,13 @@ function readTrackingDraft(key: string): TrackingDraftEnvelope | null {
 function writeTrackingDraft(key: string, data: CustomerTracking, mode: 'new' | 'edit'): string {
   const savedAt = new Date().toISOString();
   if (typeof window !== 'undefined') {
-    try { window.localStorage.setItem(key, JSON.stringify({ data, savedAt, mode } satisfies TrackingDraftEnvelope)); } catch {}
+    try { stagingDrafts.set(key, JSON.stringify({ data, savedAt, mode } satisfies TrackingDraftEnvelope)); } catch {}
   }
   return savedAt;
 }
 function clearTrackingDraft(key: string) {
   if (typeof window === 'undefined') return;
-  try { window.localStorage.removeItem(key); } catch {}
+  try { stagingDrafts.delete(key); } catch {}
 }
 function formatDraftTime(value: string, th: boolean) {
   if (!value) return '';

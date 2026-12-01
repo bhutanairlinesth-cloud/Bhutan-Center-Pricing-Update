@@ -43,7 +43,7 @@ export function UnifiedBackOfficeShell({ currentUser, settings, workspace, curre
     {label:'ภาพรวม',items:[{workspace:'dashboard',path:'/admin',label:'Dashboard',detail:'Dashboard',icon:LayoutDashboard}]},
     {label:'งานขายและการเดินทาง',items:[
       {workspace:'dashboard',path:'/admin/quotations',label:'ใบเสนอราคา',detail:'Quotation · Pricing · Agent rate',icon:FileText},
-      {workspace:'dashboard',path:'/admin/bookings',label:'การจอง',detail:'Booking · Customer journey',icon:ClipboardList},
+      {workspace:'dashboard',path:'/admin/bookings',label:'ติดตามลูกค้า',detail:'Booking · Customer follow-up',icon:ClipboardList},
       {workspace:'dashboard',path:'/admin/invoices',label:'ใบแจ้งหนี้',detail:'Invoices',icon:Receipt},
       {workspace:'dashboard',path:'/admin/payments',label:'รับชำระเงิน',detail:'Payments',icon:CreditCard},
       {workspace:'dashboard',path:'/admin/receipts',label:'ใบเสร็จรับเงิน',detail:'Receipts',icon:FileText},

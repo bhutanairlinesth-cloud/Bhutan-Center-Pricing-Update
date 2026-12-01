@@ -649,8 +649,8 @@ function formatTravelPeriod(value: string, nights: number, language: 'th' | 'en'
   return language === 'en' ? period.toUpperCase() : period;
 }
 
-export function QuotationPreview({ open, onClose, result, customer, currentUser, quotationNo, issuedAt }: {
-  open: boolean; onClose: () => void; result: NonNullable<ReturnType<typeof calculatePrice>>; customer: CustomerDetails; currentUser: User; quotationNo: string; issuedAt?: string;
+export function QuotationPreview({ open, onClose, result, customer, currentUser, quotationNo, issuedAt, onStartBooking, bookingActionLabel, bookingActionDisabled }: {
+  open: boolean; onClose: () => void; result: NonNullable<ReturnType<typeof calculatePrice>>; customer: CustomerDetails; currentUser: User; quotationNo: string; issuedAt?: string; onStartBooking?:()=>void; bookingActionLabel?:string; bookingActionDisabled?:boolean;
 }) {
   const { t, language } = useI18n();
   const issued = issuedAt ? new Date(issuedAt) : new Date();
@@ -696,7 +696,7 @@ export function QuotationPreview({ open, onClose, result, customer, currentUser,
         'Personal expenses and any services not specified in the itinerary',
       ];
   return <Modal open={open} title={t('quotation')} onClose={onClose} wide>
-    <div className="quote-toolbar no-print"><button className="ghost-button" onClick={onClose}>{t('editInput')}</button><button className="primary-button" onClick={() => { void printElementAsA4('quotation-print-area', `${quotationNo} - ${customer.name}`); }}><FileText/>{t('printPdf')}</button></div>
+    <div className="quote-toolbar no-print"><button type="button" className="ghost-button" onClick={onClose}>{onStartBooking?(language==="th"?"ปิด / กลับรายการ":"Close / back to list"):t("editInput")}</button>{onStartBooking&&<button type="button" className="primary-button" disabled={bookingActionDisabled} onClick={onStartBooking}><ClipboardList/>{bookingActionLabel||"สร้างการจอง"}</button>}<button className="primary-button" onClick={() => { void printElementAsA4('quotation-print-area', `${quotationNo} - ${customer.name}`); }}><FileText/>{t('printPdf')}</button></div>
     <article className="quotation-sheet" id="quotation-print-area">
       <header className="quote-header">
         <div><Brand/><p>Travel design · Flights · Bhutan experiences</p></div>

@@ -21,6 +21,8 @@ interface JobMetrics {
   vat: number;
   gross: number;
   airfare: number;
+  fareCost: number;
+  taxCost: number;
   land: number;
   otherCosts: number;
   totalCosts: number;
@@ -90,6 +92,8 @@ function metricFor(item: CustomerTracking, invoices: PaymentInvoice[], payments:
   const sales=Math.max(0,customerGrandTotal(item,invoices)-extraVat);
   const vat=customerVatAddOnTotal(item,invoices)+extraVat;
   const gross=sales+vat;
+  const fareCost=positive(item.ticketAmount)+activeAdditions(item).reduce((sum,a)=>sum+positive(a.ticketPricePerPerson)*positive(a.passengerCount),0);
+  const taxCost=positive(item.airportTaxAmount)+activeAdditions(item).reduce((sum,a)=>sum+positive(a.airportTaxPerPerson)*positive(a.passengerCount),0);
   const airfare=totalAirfareAndTaxCost(item);
   const land=positive(item.landPayment);
   const otherCosts=supplementalNonTicketCostTotal(item,invoices);
@@ -101,7 +105,7 @@ function metricFor(item: CustomerTracking, invoices: PaymentInvoice[], payments:
   return {
     tracking: item,
     sales,vat,gross,
-    airfare,
+    airfare,fareCost,taxCost,
     land,
     otherCosts,
     totalCosts,
@@ -176,6 +180,8 @@ export function SalesDashboard({ trackings, invoices, payments, onOpenTracking }
   const closedVat=closedThisYear.reduce((sum,item)=>sum+item.vat,0);
   const closedGross=closedSales+closedVat;
   const allAirfare = soldThisYear.reduce((sum, item) => sum + item.airfare, 0);
+  const allFareCost=soldThisYear.reduce((sum,item)=>sum+item.fareCost,0);
+  const allTaxCost=soldThisYear.reduce((sum,item)=>sum+item.taxCost,0);
   const allLand = soldThisYear.reduce((sum, item) => sum + item.land, 0);
   const allOther = soldThisYear.reduce((sum, item) => sum + item.otherCosts, 0);
   const allExpenses = allAirfare + allLand + allOther;
@@ -210,6 +216,33 @@ export function SalesDashboard({ trackings, invoices, payments, onOpenTracking }
   const [cashFilter,setCashFilter]=useState('all');
   const detailRows=cashRows.filter(r=>cashFilter==='all'||r.destination===cashFilter).sort((a,b)=>b.p.paidAt.localeCompare(a.p.paidAt));
 
+  // Ticket sales use issued document snapshots, not supplier costs or quotation estimates.
+  const ticketRows=invoices.filter(i=>i.status!=='cancelled'&&yearOf(i.issueDate)===year&&(i.installment==='deposit'||i.installment==='full'||i.documentData?.kind==='ticket_added'||trackings.some(t=>activeAdditions(t).some(a=>a.invoiceId===i.id)))).map(i=>{
+    const booking=bookingById.get(i.trackingId);
+    const added=booking?.travelerAdditions?.find(a=>a.invoiceId===i.id);
+    const batch=i.documentData?.ticketBatch;
+    const full=i.installment==='full';
+    const isAdded=i.documentData?.kind==='ticket_added'||Boolean(added);
+    const round=(n:number)=>Math.round(n*100)/100;
+    let fare:number|null=null,tax:number|null=null,source='missing';
+    if(batch&&Number.isFinite(batch.fareTotalTHB)&&Number.isFinite(batch.airportTaxTotalTHB)&&batch.fareTotalTHB>=0&&batch.airportTaxTotalTHB>=0){
+      fare=round(batch.fareTotalTHB);tax=round(batch.airportTaxTotalTHB);source='snapshot';
+    }else if(!full&&booking){
+      const f=isAdded&&added?positive(added.ticketPricePerPerson)*positive(added.passengerCount):!isAdded?positive(booking.ticketAmount):null;
+      const t=isAdded&&added?positive(added.airportTaxPerPerson)*positive(added.passengerCount):!isAdded?positive(booking.airportTaxAmount):null;
+      if(f!==null&&t!==null&&Math.abs(f+t-i.amount)<0.01){fare=round(f);tax=round(t);source='matched_booking';}
+    }
+    const total=full?(fare!==null&&tax!==null?round(fare+tax):null):round(positive(i.amount));
+    const unallocated=total!==null?round(total-(fare??0)-(tax??0)):null;
+    return {i,booking,batch,added,fare,tax,total,unallocated,source,full,isAdded};
+  }).sort((a,b)=>b.i.issueDate.localeCompare(a.i.issueDate)||a.i.invoiceNo.localeCompare(b.i.invoiceNo));
+  const fareSold=ticketRows.reduce((sum,r)=>sum+(r.fare??0),0);
+  const taxSold=ticketRows.reduce((sum,r)=>sum+(r.tax??0),0);
+  const totalTicketSold=ticketRows.reduce((sum,r)=>sum+(r.total??0),0);
+  const unallocatedTicket=ticketRows.reduce((sum,r)=>sum+(r.unallocated??0),0);
+  const missingFull=ticketRows.filter(r=>r.total===null).length;
+  const [showTicketDetails,setShowTicketDetails]=useState(false);
+
   const months = (th ? MONTHS_TH : MONTHS_EN).map((label, index) => {
     const sold = soldThisYear.filter((item) => monthOf(item.saleDate) === index);
     const closed = closedThisYear.filter((item) => monthOf(item.closedDate) === index);
@@ -240,13 +273,24 @@ export function SalesDashboard({ trackings, invoices, payments, onOpenTracking }
 
     <section className="dashboard-kpi-grid">
       <Kpi icon={CircleDollarSign} tone="green" label={th ? 'ยอดขายก่อน VAT ที่สร้างในปี' : 'Net sales booked this year'} value={formatTHB(allSales, language)} note={`${soldThisYear.length} ${th ? 'งาน' : 'jobs'}`}/>
-      <Kpi icon={Plane} tone="blue" label={th ? 'ค่าตั๋วและภาษีทั้งหมด' : 'Total airfare and tax'} value={formatTHB(allAirfare, language)} note={th ? 'รวมผู้เดินทางทุกชุด' : 'All passenger batches'}/>
+      <Kpi icon={Plane} tone="blue" label={th ? 'ต้นทุนตั๋วและภาษีทั้งหมด' : 'Total airfare and tax cost'} value={formatTHB(allAirfare, language)} note={th ? 'รวมผู้เดินทางทุกชุด' : 'All passenger batches'}/>
       <Kpi icon={Landmark} tone="purple" label={th ? 'ค่า LAND ที่บันทึกแล้ว' : 'Recorded LAND payments'} value={formatTHB(allLand, language)} note={th ? 'แปลงเป็นเงินบาท ณ วันโอน' : 'THB at actual transfer rate'}/>
       <Kpi icon={WalletCards} tone="coral" label={th ? 'จ่ายออก / ต้นทุนรวม' : 'Total recorded expenses'} value={formatTHB(allExpenses, language)} note={th ? 'ตั๋ว + LAND + ต้นทุนอื่น' : 'Airfare + LAND + other costs'}/>
       <Kpi icon={Clock3} tone="amber" label={th ? 'ยอดงานที่ยังไม่ปิด' : 'Open job value'} value={formatTHB(openSales, language)} note={`${openThisYear.length} ${th ? 'งาน · ยังไม่รับรู้กำไร' : 'jobs · profit not recognized'}`}/>
       <Kpi icon={Coins} tone="emerald" label={th ? 'กำไรหลังหัก VAT (งานปิด)' : 'Closed-job profit after VAT'} value={formatTHB(closedProfit, language)} note={closedSales > 0 ? `${formatNumber((closedProfit / closedSales) * 100, 1)}% ${th ? 'ของยอดขายปิดงาน' : 'closed-job margin'}` : (th ? 'ยังไม่มีงานปิดในปีนี้' : 'No closed jobs this year')}/>
     </section>
 
+    <section className="dashboard-panel" style={{minWidth:0}}>
+      <div className="dashboard-panel-head"><div><span>{th?'ยอดขายตั๋วตามวันที่ออกใบแจ้งหนี้':'TICKET SALES BY INVOICE ISSUE DATE'}</span><h3>{th?'รายงานขายตั๋วเครื่องบิน · Fare / Tax / Total':'Air ticket sales · Fare / Tax / Total'}</h3><small>{th?'เฉพาะเอกสารที่ไม่ยกเลิก · รวม Invoice 1 ผู้เดินทางเพิ่ม และส่วนตั๋วใน Full Payment':'Non-cancelled invoices · including added travellers and ticket portion of full payment'}</small></div><Plane/></div>
+      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(160px,1fr))',gap:12,margin:'14px 0'}}>
+        {[[th?'Fare · ค่าโดยสาร':'Fare',fareSold],[th?'Tax · ภาษีสนามบิน':'Airport tax',taxSold],[th?'Total · ยอดขายตั๋วรวม':'Total ticket sales',totalTicketSold]].map(([label,value],index)=><article key={String(label)} style={{padding:16,border:'1px solid #e6dccd',borderRadius:12,background:index===2?'#f5ecdc':'#fffdf9'}}><small>{label}</small><div style={{fontSize:24,fontWeight:600,color:'#59483b',marginTop:8}}>{formatTHB(Number(value),language)}</div></article>)}
+      </div>
+      <div style={{fontSize:13,color:'#82776b'}}>{ticketRows.length} {th?'เอกสารตั๋ว / Full Payment':'ticket / full-payment documents'} · {th?'ยอดขายตามเอกสาร ไม่ใช่ยอดเงินรับจริง และรวมอยู่ในยอดขายแพ็กเกจแล้ว ไม่บวกซ้ำ':'Invoiced sales, not cash received; already included in package sales.'}</div>
+      {(Math.abs(unallocatedTicket)>=0.01||ticketRows.some(r=>r.source==='missing'))&&<p style={{fontSize:12,color:'#a23e32'}}>{th?'ยอดที่ยังแยก Fare/Tax ไม่ได้หรือส่วนต่างจากเอกสาร':'Unallocated fare/tax or document difference'}: {formatTHB(unallocatedTicket,language)}{missingFull>0?' · '+missingFull+(th?' Full Payment ไม่มีข้อมูลตั๋วแยก จึงยังไม่รวมยอดขายตั๋ว':' full payments lack ticket details and are excluded'):''}</p>}
+      <button type="button" className="ghost-button" style={{marginTop:12}} onClick={()=>setShowTicketDetails(v=>!v)}>{showTicketDetails?(th?'ซ่อนรายละเอียด':'Hide details'):(th?'ดูยอดขายตั๋วรายลูกค้า':'View ticket sales by customer')}</button>
+      {showTicketDetails&&<div className="dashboard-table-scroll" style={{marginTop:12}}><table className="dashboard-table"><thead><tr><th>{th?'ลูกค้า / ทริป':'Customer / trip'}</th><th>Invoice / PNR</th><th>{th?'สายการบิน / จำนวน':'Airline / pax'}</th><th>Fare</th><th>Tax</th><th>Total</th><th>{th?'แหล่งข้อมูล':'Source'}</th></tr></thead><tbody>{ticketRows.map(r=><tr key={r.i.id}><td><b>{r.booking?.customerName||'—'}</b><small>{r.booking?.packageName||''}</small><small>{r.booking?.travelStartDate?formatDate(r.booking.travelStartDate,language):''}</small></td><td>{r.i.invoiceNo}<small>{r.batch?.pnr||r.added?.pnr||r.booking?.flightPnr||'—'}</small><small>{formatDate(r.i.issueDate,language)}</small></td><td>{r.batch?.airline||r.added?.airline||r.booking?.airline||'—'}<small>{r.batch?.passengerCount??r.added?.passengerCount??r.booking?.passengerCount??'—'} {th?'ท่าน':'pax'}</small></td><td>{r.fare===null?'—':formatTHB(r.fare,language)}</td><td>{r.tax===null?'—':formatTHB(r.tax,language)}</td><td><strong>{r.total===null?'—':formatTHB(r.total,language)}</strong></td><td>{r.source==='snapshot'?(th?'ข้อมูลจากเอกสาร':'Invoice snapshot'):r.source==='matched_booking'?(th?'เทียบยอด Booking ตรงกัน':'Matched booking total'):(th?'รอตรวจข้อมูล':'Needs review')}{r.unallocated!==null&&Math.abs(r.unallocated)>=0.01&&<small>{th?'ส่วนต่าง ':'Difference '}{formatTHB(r.unallocated,language)}</small>}</td></tr>)}</tbody><tfoot><tr><th colSpan={3}>{th?'รวม':'Total'}</th><th>{formatTHB(fareSold,language)}</th><th>{formatTHB(taxSold,language)}</th><th>{formatTHB(totalTicketSold,language)}</th><th/></tr></tfoot></table></div>}
+      <div style={{marginTop:14,paddingTop:12,borderTop:'1px solid #e6dccd'}}><small>{th?'ต้นทุนตั๋วตาม Booking ที่สร้างในปี (คนละฐานเวลากับยอดขายตาม Invoice)':'Recorded ticket costs by booking sale year (different date basis)'}</small><div style={{display:'flex',flexWrap:'wrap',gap:20,marginTop:8,fontSize:13}}><span>Fare: <b>{formatTHB(allFareCost,language)}</b></span><span>Tax: <b>{formatTHB(allTaxCost,language)}</b></span><span>Total: <b>{formatTHB(allAirfare,language)}</b></span></div></div>
+    </section>
     <section className="dashboard-panel" style={{minWidth:0}}>
       <div className="dashboard-panel-head"><div><span>{th?'เงินรับจริงตามวันที่ชำระ':'ACTUAL RECEIPTS BY PAYMENT DATE'}</span><h3>{th?'รายงานแยกบัญชีรับเงิน':'Receiving account report'}</h3><small>{th?'ปีที่เลือก · รวมเงินคืนเป็นยอดติดลบ · ไม่ใช้บัญชีที่พิมพ์บน Invoice แทนหลักฐานรับเงินจริง':'Selected year · refunds deducted · verified actual destination only'}</small></div><Landmark/></div>
       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(170px,1fr))',gap:12,margin:'14px 0'}}>
@@ -268,7 +312,8 @@ export function SalesDashboard({ trackings, invoices, payments, onOpenTracking }
       <div className="dashboard-panel expense-breakdown-panel">
         <div className="dashboard-panel-head"><div><span>{th ? 'ค่าใช้จ่ายที่บันทึกในปี' : 'YEAR EXPENSE BREAKDOWN'}</span><h3>{formatTHB(allExpenses, language)}</h3></div><WalletCards/></div>
         <div className="expense-breakdown-list">
-          <ExpenseRow icon={Plane} label={th ? 'ค่าตั๋วเครื่องบินและภาษี' : 'Airfare and airport tax'} value={allAirfare} total={allExpenses} language={language}/>
+          <ExpenseRow icon={Plane} label={th ? 'Fare · ต้นทุนค่าโดยสาร' : 'Fare cost'} value={allFareCost} total={allExpenses} language={language}/>
+          <ExpenseRow icon={ReceiptText} label={th ? 'Tax · ภาษีสนามบิน' : 'Airport tax cost'} value={allTaxCost} total={allExpenses} language={language}/>
           <ExpenseRow icon={Landmark} label={th ? 'ค่า LAND ที่โอนจริง' : 'Actual LAND payment'} value={allLand} total={allExpenses} language={language}/>
           <ExpenseRow icon={ReceiptText} label={th ? 'ต้นทุนบริการเพิ่มเติม' : 'Other service costs'} value={allOther} total={allExpenses} language={language}/>
         </div>

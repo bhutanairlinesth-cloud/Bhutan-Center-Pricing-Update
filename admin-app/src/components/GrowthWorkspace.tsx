@@ -126,7 +126,7 @@ const titleByTab:Record<MarketingTab,string> = {
   overview:'ภาพรวมการตลาด', realtime:'ผู้เข้าชมเรียลไทม์', audience:'Audience & Tags', funnel:'Funnel & Retargeting', meta:'Facebook Pixel', google:'Google Analytics & Ads', website:'เว็บไซต์', line:'LINE OA', seo:'SEO',
 };
 
-export function GrowthWorkspace({ currentUser, packages, trackings, quotations, onBack, onLogout }:{ currentUser:User; packages:TourPackage[]; trackings:CustomerTracking[]; quotations:QuotationRecord[]; onBack:()=>void; onLogout:()=>void; }){
+export function GrowthWorkspace({ staging = false, currentUser, packages, trackings, quotations, onBack, onLogout }:{ staging?:boolean; currentUser:User; packages:TourPackage[]; trackings:CustomerTracking[]; quotations:QuotationRecord[]; onBack:()=>void; onLogout:()=>void; }){
   const [tab,setTab]=useState<MarketingTab>(()=>marketingTabFromPath(typeof window!=='undefined'?window.location.pathname:'/admin/marketing'));
   const [summary,setSummary]=useState<Summary|null>(null);
   const [realtime,setRealtime]=useState<RealtimeSnapshot|null>(null);
@@ -175,6 +175,7 @@ export function GrowthWorkspace({ currentUser, packages, trackings, quotations, 
   },[]);
 
   async function refreshRealtime(){
+    if(staging)return;
     try {
       const headers=await authHeaders();
       const res=await fetch('/api/marketing/realtime',{headers,cache:'no-store'});
@@ -185,6 +186,7 @@ export function GrowthWorkspace({ currentUser, packages, trackings, quotations, 
   }
 
   async function refresh(){
+    if(staging){setNotice('STAGING: แสดง Funnel จากข้อมูลลูกค้าจริงที่โหลดแล้ว · สถิติเข้าเว็บและการเชื่อมต่อภายนอกไม่พร้อมในชุดทดลอง');return;}
     setLoading(true); setNotice('');
     try {
       const headers=await authHeaders();
@@ -258,6 +260,7 @@ export function GrowthWorkspace({ currentUser, packages, trackings, quotations, 
   }, [lineOaUrl]);
 
   async function savePrice(row:PriceRow, price:string, visible:boolean){
+    if(staging){setNotice('STAGING: ทดลองแก้ราคาเท่านั้น');return;}
     const headers=await authHeaders();
     const res=await fetch('/api/website/prices',{method:'POST',headers,body:JSON.stringify({package_id:row.id,price_override_thb:price===''?null:Number(price),visible})});
     const json=await res.json().catch(()=>({}));
@@ -266,6 +269,7 @@ export function GrowthWorkspace({ currentUser, packages, trackings, quotations, 
   }
 
   async function saveMetaSettings(){
+    if(staging){setNotice('STAGING: ไม่ส่งการตั้งค่าไปยัง Meta');return false;}
     const headers=await authHeaders();
     const res=await fetch('/api/marketing/integrations',{method:'POST',headers,body:JSON.stringify({section:'meta',pixelId:metaPixelId,testEventCode:metaTestEventCode,enabled:metaEnabled,accessToken:metaAccessToken})});
     const json=await res.json().catch(()=>({}));
@@ -277,6 +281,7 @@ export function GrowthWorkspace({ currentUser, packages, trackings, quotations, 
   }
 
   async function sendMetaTestEvent(){
+    if(staging){setNotice('STAGING: จำลอง Test Event เท่านั้น ไม่ส่งข้อมูลภายนอก');return;}
     setMetaTesting(true); setMetaTestResult(null);
     try{
       const saved=await saveMetaSettings();
@@ -292,6 +297,7 @@ export function GrowthWorkspace({ currentUser, packages, trackings, quotations, 
   }
 
   async function saveLineSettings(){
+    if(staging){setNotice('STAGING: ทดลองแก้ลิงก์เท่านั้น');return;}
     const headers=await authHeaders();
     const res=await fetch('/api/marketing/integrations',{method:'POST',headers,body:JSON.stringify({section:'line',lineUrl:lineOaUrl})});
     const json=await res.json().catch(()=>({}));
@@ -301,6 +307,7 @@ export function GrowthWorkspace({ currentUser, packages, trackings, quotations, 
   }
 
   async function broadcast(){
+    if(staging){setNotice('STAGING: จำลอง Broadcast เท่านั้น ไม่มีการส่งข้อความจริง');return;}
     const payload:Record<string, any> = { mode: lineMode, name: broadcastName.trim() || 'LINE Broadcast' };
     if(lineMode==='text'){
       if(!message.trim()) return;

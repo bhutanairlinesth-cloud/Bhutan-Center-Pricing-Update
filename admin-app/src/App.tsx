@@ -37,8 +37,8 @@ function workspaceFromPath(pathname: string): Workspace {
 
 
 type ReviewRow = { id: string; ref: string; customer: string; detail: string; date: string; status: string; amount?: number; trackingId?: string; invoiceId?: string; quotationId?: string; receiptPaymentId?: string };
-function ReviewHub({trackings, invoices, payments, quotations, onOpen, onRefresh}: {trackings: CustomerTracking[]; invoices: PaymentInvoice[]; payments: PaymentTransaction[]; quotations: QuotationRecord[]; onOpen: (row: ReviewRow) => void; onRefresh: () => void}) {
-  const [tab,setTab] = useState('bookings');
+function ReviewHub({initialTab,trackings, invoices, payments, quotations, onOpen, onRefresh}: {initialTab: string; trackings: CustomerTracking[]; invoices: PaymentInvoice[]; payments: PaymentTransaction[]; quotations: QuotationRecord[]; onOpen: (row: ReviewRow) => void; onRefresh: () => void}) {
+  const [tab,setTab] = useState(initialTab);
   const [q,setQ] = useState('');
   const [filter,setFilter] = useState('all');
   const [page,setPage] = useState(1);
@@ -47,8 +47,8 @@ function ReviewHub({trackings, invoices, payments, quotations, onOpen, onRefresh
     quotations: quotations.map(t=>({id:t.id,ref:t.quotationNo,customer:t.customerName,detail:t.packageName,date:t.travelDate,status:t.status,amount:t.totalAmount,trackingId:t.convertedTrackingId,quotationId:t.id})),
     bookings: trackings.map(t=>({id:t.id,ref:t.sourceQuotationNo || t.id,customer:t.customerName,detail:t.packageName+' · '+t.passengerCount+' pax',date:t.travelStartDate,status:t.status,amount:t.grandTotalAmount ?? t.totalAmount,trackingId:t.id})),
     invoices: invoices.map(t=>({id:t.id,ref:t.invoiceNo,customer:byId.get(t.trackingId)?.customerName || '—',detail:t.title || 'Invoice '+t.sequenceNumber,date:t.issueDate,status:t.status,amount:t.amount,trackingId:t.trackingId,invoiceId:t.id})),
-    payments: payments.map(t=>({id:t.id,ref:t.reference || t.id,customer:byId.get(t.trackingId)?.customerName || '—',detail:t.type,date:t.paidAt,status:t.paymentConfirmation?.destination || 'unverified',amount:t.amount,trackingId:t.trackingId})),
-    receipts: payments.flatMap(t=>{const v=t.paymentConfirmation?.acknowledgement;return v?[{id:t.id,ref:v.number,customer:v.customerName,detail:v.packageName,date:v.paidAt,status:'issued',amount:v.amount,trackingId:t.trackingId,receiptPaymentId:t.id}]:[]}),
+    payments: payments.map(t=>({id:t.id,ref:t.reference || t.id,customer:byId.get(t.trackingId)?.customerName || '—',detail:({ticket_deposit:'ค่าตั๋ว / งวด 1',package_balance:'ค่าแพ็กเกจ / งวด 2',full_payment:'ชำระเต็มจำนวน',supplemental:'ชำระรายการเพิ่มเติม',refund:'คืนเงิน',other:'อื่น ๆ'} as Record<string,string>)[t.type] || t.type,date:t.paidAt,status:t.paymentConfirmation?.destination || 'unverified',amount:t.amount,trackingId:t.trackingId})),
+    receipts: payments.flatMap(t=>{const v=t.paymentConfirmation?.acknowledgement;return v?[{id:t.id,ref:v.number,customer:v.customerName,detail:v.packageName,date:v.issuedAt,status:'issued',amount:v.amount,trackingId:t.trackingId,receiptPaymentId:t.id}]:[]}),
   };
   const tabs=[['quotations','Quotations · ใบเสนอราคา'],['bookings','Bookings · ลูกค้า'],['invoices','Invoices · ใบแจ้งหนี้'],['payments','Payments · รับชำระ'],['receipts','Receipts · ใบเสร็จ']];
   const rows=groups[tab] || [];
@@ -93,7 +93,8 @@ export default function App() {
   const [savedDocument,setSavedDocument] = useState<ReviewRow | null>(null);
   const archivedQuote = quotations.find(q=>q.id===savedDocument?.quotationId);
   const archivedReceipt = payments.find(p=>p.id===savedDocument?.receiptPaymentId)?.paymentConfirmation?.acknowledgement;
-  const [reviewMode,setReviewMode] = useState(true);
+  const [reviewMode,setReviewMode] = useState(false);
+  const moduleTab = currentPath.match(/^\/admin\/(quotations|bookings|invoices|payments|receipts)\/?$/)?.[1];
   const [loadError,setLoadError] = useState('');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -313,10 +314,10 @@ export default function App() {
 
   return <>
     {!currentUser && <Login users={users} onSuccess={loginSuccess}/>} 
-    {currentUser && settings && <UnifiedBackOfficeShell currentUser={currentUser} settings={settings} workspace={workspace} currentPath={currentPath} onNavigate={(next, path) => {setReviewTarget(null);setReviewMode(true);navigateWorkspace(next,path)}} onLogout={logout}>
-      <div style={{padding:'10px 18px',background:'#fff2ce',color:'#654c15',fontWeight:700,display:'flex',flexWrap:'wrap',gap:10,alignItems:'center'}}>STAGING 2.0 — อ่านข้อมูลจริง / ไม่บันทึกข้อมูล <button onClick={()=>{setReviewTarget(null);setReviewMode(true);navigateWorkspace('dashboard')}}>ศูนย์เอกสาร</button><button onClick={()=>{setReviewMode(false);navigateWorkspace('dashboard')}}>Dashboard เดิม</button></div>
-      {workspace === 'dashboard' && reviewMode && <ReviewHub trackings={trackings} invoices={invoices} payments={payments} quotations={quotations} onRefresh={()=>void refresh()} onOpen={row=>{if(row.quotationId||row.receiptPaymentId){setSavedDocument(row);return;}setReviewTarget(row);navigateWorkspace('tracking')}}/>}
-      {workspace === 'dashboard' && !reviewMode && <UnifiedDashboard currentUser={currentUser} trackings={trackings} quotations={quotations} onOpenPricing={() => navigateWorkspace('front')} onOpenTracking={() => navigateWorkspace('tracking')} onOpenGrowth={() => navigateWorkspace('growth')} onOpenAdmin={() => navigateWorkspace('admin')} onLogout={logout}/>} 
+    {currentUser && settings && <UnifiedBackOfficeShell currentUser={currentUser} settings={settings} workspace={workspace} currentPath={currentPath} onNavigate={(next, path) => {setReviewTarget(null);setReviewMode(false);navigateWorkspace(next,path)}} onLogout={logout}>
+      <div style={{padding:'10px 18px',background:'#fff2ce',color:'#654c15',fontWeight:700,display:'flex',flexWrap:'wrap',gap:10,alignItems:'center'}}>STAGING 2.0 — อ่านข้อมูลจริง / ไม่บันทึกข้อมูล <button onClick={()=>{setReviewTarget(null);setReviewMode(true);navigateWorkspace('dashboard','/admin/bookings')}}>ศูนย์เอกสาร</button><button onClick={()=>{setReviewMode(false);navigateWorkspace('dashboard')}}>Dashboard เดิม</button></div>
+      {workspace === 'dashboard' && (reviewMode || moduleTab) && <ReviewHub key={moduleTab || 'all'} initialTab={moduleTab || 'bookings'} trackings={trackings} invoices={invoices} payments={payments} quotations={quotations} onRefresh={()=>void refresh()} onOpen={row=>{if(row.quotationId||row.receiptPaymentId){setSavedDocument(row);return;}setReviewTarget(row);navigateWorkspace('tracking')}}/>}
+      {workspace === 'dashboard' && !reviewMode && !moduleTab && <UnifiedDashboard currentUser={currentUser} trackings={trackings} quotations={quotations} onOpenPricing={() => navigateWorkspace('front')} onOpenTracking={() => navigateWorkspace('tracking')} onOpenGrowth={() => navigateWorkspace('growth')} onOpenAdmin={() => navigateWorkspace('admin')} onLogout={logout}/>} 
       {workspace === 'front' && <FrontOffice settings={settings} packages={packages} currentUser={currentUser} onSaveQuotation={saveQuotation} onOpenDashboard={() => navigateWorkspace('dashboard')} onOpenTracking={() => navigateWorkspace('tracking')} onOpenAdmin={() => navigateWorkspace('admin')} onLogout={logout}/>} 
       {workspace === 'tourProgram' && <TourProgramBuilder currentUser={currentUser} trackings={trackings} programs={tourPrograms} attractions={tourAttractions} festivals={tourFestivals} onSave={saveTourProgram} onDelete={deleteTourProgram} onSaveAttraction={saveTourAttraction} onDeleteAttraction={deleteTourAttraction} onSaveFestival={saveTourFestival} onDeleteFestival={deleteTourFestival}/>} 
       {workspace === 'tracking' && <CustomerTrackingWorkspace key={reviewTarget?.id || 'tracking'} initialTrackingId={reviewTarget?.trackingId} initialInvoiceId={reviewTarget?.invoiceId} settings={settings} packages={packages} users={users} currentUser={currentUser} trackings={trackings} invoices={invoices} payments={payments} quotations={quotations} onSaveQuotation={saveQuotation} onDeleteQuotation={deleteQuotation} onBack={() => navigateWorkspace('dashboard')} onOpenAdmin={() => navigateWorkspace('admin')} onLogout={logout} onSaveTracking={saveTracking} onDeleteTracking={deleteTracking} onSaveInvoice={saveInvoice} onDeleteInvoice={deleteInvoice} onSavePayment={savePayment} onDeletePayment={deletePayment} onUploadPaymentSlip={uploadPaymentSlip} onGetPaymentSlipUrl={getPaymentSlipUrl} onDeletePaymentSlip={deletePaymentSlip}/>} 

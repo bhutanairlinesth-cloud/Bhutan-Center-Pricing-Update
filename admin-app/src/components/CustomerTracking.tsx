@@ -90,6 +90,7 @@ export function preparePaymentAcknowledgement(payment:PaymentTransaction,item:Cu
   if(!item.customerName.trim())return null;
   const candidates=invoices.filter(i=>i.trackingId===payment.trackingId&&i.installment==='balance'&&i.status!=='cancelled');
   const invoice=payment.invoiceId?candidates.find(i=>i.id===payment.invoiceId):candidates.length===1?candidates[0]:undefined;
+  if(invoice?.vatEnabled||Number(invoice?.vatAmount||0)>0){window.alert(th?'เอกสารนี้มี VAT กรุณาให้ฝ่ายบัญชีตรวจสอบและออกเอกสารรับเงินที่ถูกต้อง':'This invoice includes VAT. Accounting must review and issue the appropriate receipt.');return null;}
   const referenceNotice=invoice?'':(th?'\nไม่พบ Invoice 2 ที่ยืนยันได้ เอกสารจะไม่ระบุเลข Invoice':'\nNo verified Invoice 2 reference will be printed.');
   const draftNotice=hasUnsavedChanges?(th?'\nเอกสารใช้ข้อมูลลูกค้าที่บันทึกในระบบล่าสุด ไม่ใช่ Draft':'\nUses saved customer details, not the unsaved draft.'):'';
   if(!window.confirm((th?'ยืนยันออกเอกสารสำหรับยอดรับจริง '+formatTHB(payment.amount,'th')+' เท่านั้น?':'Issue acknowledgement for this actual payment of '+formatTHB(payment.amount,'en')+'?')+referenceNotice+draftNotice))return null;
@@ -1127,7 +1128,7 @@ export function CustomerTrackingWorkspace(props: Props) {
       : subtotalAmount;
     const vatBaseAmount = tracking.channel === 'agent' && vatAllowed ? packagePortionForVat : packagePortionForVat;
     const vatAmount = vatEnabled ? roundMoney(vatBaseAmount * vatRatePercent / 100) : 0;
-    if(normalBalance)documentData={...documentData,vatBaseTHB:vatEnabled?vatBaseAmount:0};
+    if(normalBalance)documentData={...documentData,vatBaseTHB:vatEnabled?vatBaseAmount:0,billingTaxReview:{treatment:vatEnabled?'vat_added':'reviewed_no_vat',recordedBy:props.currentUser.id,recordedAt:now}};
     const amount = roundMoney(invoiceSubtotalAmount + vatAmount);
     if(!Number.isFinite(amount)||amount<=0){window.alert('ยอดใบแจ้งหนี้ต้องมากกว่า 0');return;}
     const preferredAccountType: PaymentAccountType = normalBalance ? billing!.account : vatEnabled
@@ -2021,6 +2022,8 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
   function confirmedDestination(destination:ActualPaymentDestination){return confirmActualPaymentDestination(destination,settings,currentUser,th);}
   async function confirmExistingDestination(payment: PaymentTransaction, destination: ActualPaymentDestination) {
     if (paymentBusy || payment.trackingId !== currentForm.id || payment.paymentConfirmation?.acknowledgement) return;
+    const linked=payment.invoiceId?invoices.find(i=>i.id===payment.invoiceId):payment.type==='package_balance'?primaryInvoice(currentForm,invoices,'balance'):undefined;
+    if(linked?.installment==='balance'&&destination!=='card_or_other'&&linked.paymentAccountType&&destination!==(linked.paymentAccountType==='company'?'company_transfer':'owner_transfer')){if(!window.confirm('บัญชีรับเงินจริงไม่ตรงกับใบแจ้งหนี้ กรุณายืนยันตามหลักฐานจริง และส่งให้ฝ่ายบัญชีตรวจสอบ VAT โดยไม่แก้ยอดเอกสารย้อนหลัง'))return;}
     const confirmation = confirmedDestination(destination);
     if (!confirmation) return;
     setPaymentBusy(payment.id);
@@ -2050,6 +2053,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
     const target=normal&&(paymentDraft.type==='ticket_deposit'||paymentDraft.type==='package_balance')?primaryInvoice(currentForm,invoices,paymentDraft.type==='ticket_deposit'?'deposit':'balance'):normal&&paymentDraft.type==='refund'?invoices.find(i=>i.id===paymentDraft.invoiceId&&i.trackingId===currentForm.id&&i.status!=='cancelled'&&(i.installment==='deposit'||i.installment==='balance')):undefined;
     if(normal&&paymentDraft.type==='refund'&&(!target||paymentDraft.amount>primaryReceived(currentForm,target,payments)+0.005)){window.alert('กรุณาเลือก Invoice ที่จะคืนเงิน และระบุยอดไม่เกินยอดรับสุทธิ');return;}
     if(normal&&(paymentDraft.type==='ticket_deposit'||paymentDraft.type==='package_balance')){if(!target){window.alert('กรุณาออก Invoice ก่อนบันทึกรับชำระ');return;}const remaining=Math.max(0,target.amount-primaryReceived(currentForm,target,payments));if(paymentDraft.amount>remaining+0.01){window.alert('ยอดรับเกินยอดคงเหลือของ Invoice กรุณาตรวจสอบ');return;}}
+    if(target?.installment==='balance'&&actualDestination&&actualDestination!=='card_or_other'&&target.paymentAccountType&&actualDestination!==(target.paymentAccountType==='company'?'company_transfer':'owner_transfer')){if(!window.confirm('บัญชีรับเงินจริงไม่ตรงกับ Invoice 2 กรุณาตรวจสอบ VAT กับฝ่ายบัญชี ยอดเอกสารเดิมจะไม่ถูกเปลี่ยน'))return;}
     const confirmation = actualDestination ? confirmedDestination(actualDestination) : null;
     if (actualDestination && !confirmation) return;
     const now = new Date().toISOString();
@@ -3004,7 +3008,8 @@ export function InvoicePreview({ value, settings, language, payments, invoices, 
     : (isDeposit || isFull) ? buildOriginalTicketSnapshot(tracking) : undefined);
   const deductions = snapshot?.deductions || (isBalance ? buildTicketDeductionSnapshot(tracking, invoices, payments) : []);
   const deductedTotal = deductions.reduce((sum, row) => sum + row.amountTHB, 0);
-  const balanceDue = snapshot?.balanceDueTHB ?? Math.max(0, packageTotal - deductedTotal);
+  const lockedBalance=normalTwoPaymentFlow(tracking)&&isBalance;
+  const balanceDue = lockedBalance?Number(invoice.subtotalAmount??(invoice.amount-invoice.vatAmount)):snapshot?.balanceDueTHB ?? Math.max(0, packageTotal - deductedTotal);
   const calculatedBaseSubtotal = isInvoice1
     ? (ticketBatch?.totalDueTHB ?? invoice.subtotalAmount ?? invoice.amount)
     : isBalance
@@ -3034,12 +3039,12 @@ export function InvoicePreview({ value, settings, language, payments, invoices, 
   const currentVatBase = tracking.channel === 'agent' && (isBalance || isFull)
     ? (agentVatMode === 'total_package' ? packagePortionForVat : agentVatMode === 'service_split' ? 0 : 0)
     : packagePortionForVat;
-  const currentVatAmount = isAgentVatServiceDocument
+  const currentVatAmount = lockedBalance?Math.max(0,Number(invoice.vatAmount||0)):isAgentVatServiceDocument
     ? Math.max(0, Number(invoice.vatAmount || 0))
     : (isBalance || isFull) && (tracking.channel === 'agent' ? agentVatMode === 'total_package' : vatEnabled)
       ? roundMoney(currentVatBase * currentVatRate / 100)
       : 0;
-  const amountDue = isAgentVatServiceDocument
+  const amountDue = lockedBalance?invoice.amount:isAgentVatServiceDocument
     ? roundMoney((invoice.subtotalAmount ?? 0) + currentVatAmount)
     : roundMoney(splitMainSubtotal + currentVatAmount);
   const taxForcesCompany = isAgentVatServiceDocument

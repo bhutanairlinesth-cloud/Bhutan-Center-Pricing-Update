@@ -6,7 +6,7 @@ import { CreateSystemUserInput, CustomerTracking, GlobalSettings, Hotel, Payment
 import { Login } from './components/Login';
 import { FrontOffice, QuotationPreview } from './components/FrontOffice';
 import { Admin } from './components/Admin';
-import { CustomerTrackingWorkspace, SavedReceiptPreview, clearStagingTrackingDrafts } from './components/CustomerTracking';
+import { CustomerTrackingWorkspace, SavedReceiptPreview, clearStagingTrackingDrafts, bookingFromQuotation, getJourneyStage, stageLabel, nextRecommendedAction } from './components/CustomerTracking';
 import { ToastItem, ToastStack, Modal } from './components/Ui';
 import { useI18n } from './i18n';
 import { LOGO_CACHE_KEY } from './components/Brand';
@@ -51,7 +51,7 @@ function ReviewHub({initialTab,trackings,invoices,payments,quotations,onOpen,onR
  const bookingRef=(id:string)=>byId.get(id)?.sourceQuotationNo||'—';
  const groups:Record<string,ReviewRow[]>={
  quotations:quotations.map(t=>({id:t.id,ref:t.quotationNo,customer:t.customerName,detail:t.packageName,date:t.createdAt,status:t.status,amount:t.totalAmount,trackingId:t.convertedTrackingId,quotationId:t.id,searchExtra:t.phone})),
- bookings:trackings.map(t=>({id:t.id,ref:t.sourceQuotationNo||'—',customer:t.customerName,detail:t.packageName,date:t.travelStartDate,status:t.status,amount:t.grandTotalAmount??t.totalAmount,trackingId:t.id,searchExtra:[t.flightPnr,t.phone].join(' '),stage:t.status==='lost'?'ยกเลิก':t.travelStartDate&&t.travelStartDate<new Date().toISOString().slice(0,10)?'หลังเดินทาง':t.travelStartDate?'ก่อนเดินทาง':'รอวันเดินทาง'})),
+ bookings:trackings.map(t=>({id:t.id,ref:t.sourceQuotationNo||'—',customer:t.customerName,detail:t.packageName,date:t.travelStartDate,status:t.status,amount:t.grandTotalAmount??t.totalAmount,trackingId:t.id,searchExtra:[t.flightPnr,t.phone].join(' '),stage:stageLabel(getJourneyStage(t),true)})),
  invoices:invoices.map(t=>({id:t.id,ref:t.invoiceNo,customer:byId.get(t.trackingId)?.customerName||'—',detail:t.title||'Invoice '+t.sequenceNumber,date:t.issueDate,status:t.status,amount:t.amount,trackingId:t.trackingId,invoiceId:t.id,bookingRef:bookingRef(t.trackingId),kind:t.installment})),
  payments:payments.map(t=>({id:t.id,ref:t.paymentConfirmation?.acknowledgement?.number||'—',customer:byId.get(t.trackingId)?.customerName||'—',detail:({ticket_deposit:'ค่าตั๋ว / งวด 1',package_balance:'ค่าแพ็กเกจ / งวด 2',full_payment:'ชำระเต็มจำนวน',supplemental:'รายการเพิ่มเติม',refund:'คืนเงิน',other:'อื่น ๆ'} as Record<string,string>)[t.type]||t.type,date:t.paidAt,status:t.paymentConfirmation?.destination||'unverified',amount:t.amount,trackingId:t.trackingId,bookingRef:bookingRef(t.trackingId),invoiceRef:invById.get(t.invoiceId)?.invoiceNo||'—',reference:t.reference||'—',kind:t.type})),
  receipts:payments.flatMap(t=>{const v=t.paymentConfirmation?.acknowledgement;return v?[{id:t.id,ref:v.number,customer:v.customerName,detail:v.packageName,date:v.issuedAt,status:'issued',amount:v.amount,trackingId:t.trackingId,receiptPaymentId:t.id,invoiceRef:v.invoiceNo}]:[]})
@@ -103,6 +103,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [reviewTarget,setReviewTarget] = useState<ReviewRow | null>(null);
   const [savedDocument,setSavedDocument] = useState<ReviewRow | null>(null);
+  const convertingQuote=React.useRef(false);
   const archivedQuote = quotations.find(q=>q.id===savedDocument?.quotationId);
   const archivedReceipt = payments.find(p=>p.id===savedDocument?.receiptPaymentId)?.paymentConfirmation?.acknowledgement;
   const [reviewMode,setReviewMode] = useState(false);
@@ -309,6 +310,21 @@ export default function App() {
   };
   const deletePaymentSlip=async(path:string)=>{testSlips.delete(path);changed('ลบสลิปในชุดทดลองเท่านั้น');};
 
+  async function startBookingFromQuote(quote:QuotationRecord) {
+    if(!currentUser||!settings||convertingQuote.current)return;
+    const existing=trackings.find(t=>t.id===quote.convertedTrackingId||t.sourceQuotationId===quote.id);
+    if(existing){navigateWorkspace('tracking','/admin/bookings/'+encodeURIComponent(existing.id));return;}
+    if(quote.status==='lost'||quote.status==='converted'){notify('ไม่สามารถสร้างการจองซ้ำจากใบเสนอราคานี้','error');return;}
+    if(!window.confirm('ยืนยันลูกค้าตกลงราคาแล้ว และสร้าง Booking จาก '+quote.quotationNo+'?'))return;
+    convertingQuote.current=true;
+    try {
+      const booking=bookingFromQuotation(quote,{settings,packages,currentUser});
+      await saveTracking(booking);
+      await saveQuotation({...quote,status:'converted',convertedTrackingId:booking.id,confirmedAt:new Date().toISOString(),updatedAt:new Date().toISOString()});
+      navigateWorkspace('tracking','/admin/bookings/'+encodeURIComponent(booking.id));
+    } finally {convertingQuote.current=false;}
+  }
+
   if (!isSupabaseConfigured) return <div style={{padding:32}}>STAGING — ไม่พบการตั้งค่าฐานข้อมูลจริง จึงไม่เปิดข้อมูล Demo</div>;
   if (loadError) return <div style={{padding:32}}><h2>STAGING — โหลดข้อมูลไม่สำเร็จ</h2><p>{loadError}</p><button onClick={()=>void loadData()}>ลองอีกครั้ง</button><button onClick={()=>{setLoadError('');void logout()}}>ออกจากระบบ</button></div>;
   if (loading || (currentUser && !settings)) {
@@ -333,7 +349,7 @@ export default function App() {
       {workspace === 'growth' && <GrowthWorkspace currentPath={currentPath} onNavigateTab={path=>navigateWorkspace('growth',path)} staging={true} currentUser={currentUser} packages={packages} trackings={trackings} quotations={quotations} onBack={() => navigateWorkspace('dashboard')} onLogout={logout}/>}
       
     </UnifiedBackOfficeShell>}
-    {currentUser && settings && archivedQuote && <QuotationPreview open={true} onClose={()=>setSavedDocument(null)} result={archivedQuote.pricingResult} customer={{name:archivedQuote.customerName,phone:archivedQuote.phone,email:archivedQuote.email,invoiceAddress:archivedQuote.invoiceAddress,note:archivedQuote.note}} currentUser={{...currentUser,name:archivedQuote.createdByName || currentUser.name}} quotationNo={archivedQuote.quotationNo} issuedAt={archivedQuote.createdAt}/>}
+    {currentUser && settings && archivedQuote && <QuotationPreview open={true} onClose={()=>setSavedDocument(null)} result={archivedQuote.pricingResult} customer={{name:archivedQuote.customerName,phone:archivedQuote.phone,email:archivedQuote.email,invoiceAddress:archivedQuote.invoiceAddress,note:archivedQuote.note}} currentUser={{...currentUser,name:archivedQuote.createdByName || currentUser.name}} quotationNo={archivedQuote.quotationNo} issuedAt={archivedQuote.createdAt} onStartBooking={()=>void startBookingFromQuote(archivedQuote)} bookingActionLabel={archivedQuote.convertedTrackingId||trackings.some(t=>t.sourceQuotationId===archivedQuote.id)?'เปิดการจอง':'ยืนยันราคา → สร้างการจอง'} bookingActionDisabled={archivedQuote.status==='lost'}/>}
     {currentUser && settings && archivedReceipt && <Modal open={true} title="ใบเสร็จรับเงิน / Receipt" onClose={()=>setSavedDocument(null)} wide><SavedReceiptPreview receipt={archivedReceipt} settings={settings} onClose={()=>setSavedDocument(null)}/></Modal>}
     <ToastStack items={toasts} onDismiss={(id) => setToasts((list) => list.filter((item) => item.id !== id))}/>
   </>;

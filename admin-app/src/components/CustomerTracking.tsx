@@ -2873,7 +2873,7 @@ function AutoTotal({ label, formula, value, language, featured = false }: { labe
   return <div className={`auto-total-card ${featured ? 'featured' : ''}`}><span>{label}</span><strong>{formatTHB(value, language)}</strong><small>{formula}</small></div>;
 }
 
-function InvoicePreview({ value, settings, language, payments, invoices, onClose, onOpenInvoice, onSaveInvoice, onSaveTracking }: {
+export function InvoicePreview({ value, settings, language, payments, invoices, onClose, onOpenInvoice, onSaveInvoice, onSaveTracking }: {
   value: { tracking: CustomerTracking; invoice: PaymentInvoice } | null; settings: GlobalSettings; language: 'th' | 'en'; payments: PaymentTransaction[]; invoices: PaymentInvoice[]; onClose: () => void;
   onOpenInvoice: (invoice: PaymentInvoice) => void;
   onSaveInvoice: (item: PaymentInvoice) => Promise<void>; onSaveTracking: (item: CustomerTracking) => Promise<void>;

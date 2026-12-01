@@ -644,11 +644,11 @@ function formatTravelPeriod(value: string, nights: number, language: 'th' | 'en'
   return language === 'en' ? period.toUpperCase() : period;
 }
 
-function QuotationPreview({ open, onClose, result, customer, currentUser, quotationNo }: {
-  open: boolean; onClose: () => void; result: NonNullable<ReturnType<typeof calculatePrice>>; customer: CustomerDetails; currentUser: User; quotationNo: string;
+export function QuotationPreview({ open, onClose, result, customer, currentUser, quotationNo, issuedAt }: {
+  open: boolean; onClose: () => void; result: NonNullable<ReturnType<typeof calculatePrice>>; customer: CustomerDetails; currentUser: User; quotationNo: string; issuedAt?: string;
 }) {
   const { t, language } = useI18n();
-  const issued = new Date();
+  const issued = issuedAt ? new Date(issuedAt) : new Date();
   const hotelLevelLabel = language === 'th'
     ? result.hotelCategory.replace(/\s*Stars?/i, ' ดาว')
     : result.hotelCategory;

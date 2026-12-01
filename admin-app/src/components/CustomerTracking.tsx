@@ -463,7 +463,7 @@ function allTicketPaymentsReceived(item: CustomerTracking, invoices: PaymentInvo
     if (!fullInvoice) return false;
     return fullInvoice.status === 'paid' || invoicePaidAmount(fullInvoice.id, payments) >= fullInvoice.amount - 0.01;
   }
-  const originalPaid = ticketPaidAmount(item, payments) >= Math.max(0, item.depositAmount || 0) - 0.01;
+  const originalPaid = normalTwoPaymentFlow(item)?primaryPaid(item,invoices,payments,'deposit'):ticketPaidAmount(item, payments) >= Math.max(0, item.depositAmount || 0) - 0.01;
   const invoiceMap = new Map(invoices.map((invoice) => [invoice.id, invoice]));
   const addedPaid = activeTravelerAdditions(item).every((entry) => {
     const invoice = invoiceMap.get(entry.invoiceId);
@@ -481,7 +481,8 @@ function pendingTravelerTicketInvoices(item: CustomerTracking, invoices: Payment
   });
 }
 function totalTicketPaymentsReceived(item: CustomerTracking, invoices: PaymentInvoice[], payments: PaymentTransaction[]) {
-  return ticketPaidAmount(item, payments) + addedTravelerTicketPaidAmount(item, invoices, payments);
+  const invoice=primaryInvoice(item,invoices,'deposit');
+  return (invoice?Math.max(0,primaryReceived(item,invoice,payments)):ticketPaidAmount(item, payments)) + addedTravelerTicketPaidAmount(item, invoices, payments);
 }
 export function customerGrandTotal(item: CustomerTracking, invoices?: PaymentInvoice[]) {
   const extras = invoices ? customerSupplementalSalesTotal(item, invoices) : Math.max(0, item.supplementalInvoiceTotal || 0);
@@ -744,6 +745,7 @@ function validNewDeadline(v:string){return /^\d{4}-\d{2}-\d{2}$/.test(v||'')&&v>
 function normalMilestoneBlock(t:CustomerTracking,key:keyof CustomerTracking,invoices:PaymentInvoice[],payments:PaymentTransaction[]):string{
  if(!normalTwoPaymentFlow(t))return '';
  const paid1=primaryPaid(t,invoices,payments,'deposit'),paid2=primaryPaid(t,invoices,payments,'balance');
+ if(key==='itinerarySentAt'&&(!paid1||!paid2||!t.landPaidAt||!t.visaSentAt))return 'รับชำระครบ โอน LAND และส่งวีซ่าก่อนส่ง Itinerary';
  if(key==='invoice1SentAt'&&!primaryInvoice(t,invoices,'deposit'))return 'ออก Invoice 1 ก่อน';
  if(key==='firstPaymentReceivedAt'||key==='fullPaymentReceivedAt'||key==='depositStatus'||key==='balanceStatus')return 'สถานะชำระเงินอัปเดตจากรายการรับชำระเท่านั้น';
  if(key==='ticketSentAt'&&!paid1)return 'รับชำระ Invoice 1 ให้ครบก่อนส่งตั๋ว';
@@ -776,6 +778,8 @@ export function getJourneyStage(item: CustomerTracking, invoices?:PaymentInvoice
     if(!item.visaSentAt)return 'visa_received';
     if(!primaryPaid(item,invoices,payments,'balance'))return 'visa_sent';
     if(!item.landPaidAt)return 'land_payment_pending';
+    if(!item.itinerarySentAt)return 'land_paid';
+    if(!item.readyToTravelAt)return 'itinerary_sent';
   }
   if (item.feedbackReceivedAt) return 'feedback_received';
   if (item.feedbackRequestedAt) return 'feedback_requested';
@@ -828,6 +832,15 @@ function groupLabel(group: 'all' | 'sales' | 'booking' | 'visa' | 'travel' | 'af
     ? { all: 'ทั้งหมด', sales: 'เสนอราคา', booking: 'จองตั๋ว / งวด 1', visa: 'วีซ่า / งวด 2', travel: 'พร้อมเดินทาง', after: 'หลังเดินทาง' }
     : { all: 'All', sales: 'Quotation', booking: 'Flight / Payment 1', visa: 'Visa / Payment 2', travel: 'Travel ready', after: 'Post-trip' };
   return labels[group];
+}
+export function workflowDeadline(item:CustomerTracking,invoices:PaymentInvoice[],payments:PaymentTransaction[]){
+ const stage=getJourneyStage(item,invoices,payments);
+ if(normalTwoPaymentFlow(item)){
+  if(stage==='invoice_1_sent')return primaryInvoice(item,invoices,'deposit')?.dueDate||'';
+  if(stage==='visa_sent')return primaryInvoice(item,invoices,'balance')?.dueDate||'';
+  if(['closed','cancelled','first_payment_received','land_payment_pending'].includes(stage))return '';
+ }
+ return item.nextActionDueDate||'';
 }
 export function nextRecommendedAction(item: CustomerTracking, th: boolean,invoices?:PaymentInvoice[],payments?:PaymentTransaction[]) {
   const stage = getJourneyStage(item,invoices,payments);
@@ -1590,9 +1603,10 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
       const target=initialPaymentTab?{tab:'payment',section:'05'}:isNewRecord?{tab:'customer',section:'01'}:bookingAction(initialForm,invoices,payments);
       goToSection(target.tab,target.section);
       const stage=getJourneyStage(initialForm,invoices,payments);
-      setPaymentFormOpen(!initialPaymentTab&&(stage==='invoice_1_sent'||stage==='visa_sent')&&initialForm.balanceStatus!=='paid');
+      setPaymentFormOpen(!initialPaymentTab&&(stage==='invoice_1_sent'||stage==='visa_sent'));
       const type:PaymentTransactionType=initialForm.paymentPlan==='full_payment'?'full_payment':stage==='visa_sent'?'package_balance':'ticket_deposit';
-      setPaymentDraft({type,invoiceId:'',amount:0,paidAt:isoToday(),reference:'',note:'',slipFile:null});
+      const dueInvoice=normalTwoPaymentFlow(initialForm)?primaryInvoice(initialForm,invoices,stage==='visa_sent'?'balance':'deposit'):undefined;
+      setPaymentDraft({type,invoiceId:'',amount:dueInvoice&&!initialPaymentTab?Math.max(0,roundMoney(dueInvoice.amount-primaryReceived(initialForm,dueInvoice,payments))):0,paidAt:isoToday(),reference:'',note:'',slipFile:null});
     }
     setAckPreview(null);
     setActualDestination('');
@@ -1627,7 +1641,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
   // changed item from null to a new record.
   if (!form) return null;
   const currentForm = form;
-  const set = <K extends keyof CustomerTracking>(key: K, value: CustomerTracking[K]) => {const blocker=normalMilestoneBlock(currentForm,key,invoices,payments);if(blocker&&value){window.alert(blocker);return;}setForm(current=>current?({...current,[key]:value}):current);};
+  const set = <K extends keyof CustomerTracking>(key: K, value: CustomerTracking[K]) => {const blocker=normalMilestoneBlock(currentForm,key,invoices,payments);if(blocker){window.alert(blocker);return;}setForm(current=>current?({...current,[key]:value}):current);};
 
   function saveDraftNow() {
     if (!form) return;
@@ -1858,7 +1872,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
   }
 
   function syncDates(start: string, packageNights = selectedPackage?.nights || 0) {
-    setForm((current) => current ? ({ ...current, travelStartDate: start, travelEndDate: start ? addDays(start, packageNights) : '', balanceDueDate: start ? minusOneMonth(start) : '' }) : current);
+    setForm((current) => current ? ({ ...current, travelStartDate: start, travelEndDate: start ? addDays(start, packageNights) : '', balanceDueDate: normalTwoPaymentFlow(current)?current.balanceDueDate:(start ? minusOneMonth(start) : '') }) : current);
   }
   function syncPackage(id: string) {
     const pkg = packages.find((x) => x.id === id);
@@ -1922,7 +1936,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
       businessUpgradeCount: result.businessUpgradeCount,
       businessUpgradePerPerson: result.businessUpgradePerPerson,
       additionalItems: result.additionalItems,
-      balanceDueDate: current.travelStartDate ? minusOneMonth(current.travelStartDate) : current.balanceDueDate,
+      balanceDueDate: normalTwoPaymentFlow(current)?current.balanceDueDate:(current.travelStartDate ? minusOneMonth(current.travelStartDate) : current.balanceDueDate),
     }) : current);
   }
   function normalizeBeforeSave(): CustomerTracking {
@@ -2038,11 +2052,11 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
       const transaction: PaymentTransaction = {
         id: paymentId,
         trackingId: currentForm.id,
-        invoiceId: paymentDraft.type === 'package_balance'
+        invoiceId: target?.id || (paymentDraft.type === 'package_balance'
           ? (invoices.find((invoice) => invoice.trackingId === currentForm.id && invoice.installment === 'balance' && invoice.status !== 'cancelled')?.id || '')
           : paymentDraft.type === 'full_payment'
             ? (invoices.find((invoice) => invoice.trackingId === currentForm.id && invoice.installment === 'full' && invoice.status !== 'cancelled')?.id || '')
-            : ['supplemental', 'ticket_deposit'].includes(paymentDraft.type) ? paymentDraft.invoiceId : '',
+            : ['supplemental', 'ticket_deposit'].includes(paymentDraft.type) ? paymentDraft.invoiceId : ''),
         type: paymentDraft.type,
         ...(confirmation ? { paymentConfirmation: confirmation } : {}),
         amount: paymentDraft.amount,
@@ -2279,7 +2293,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
   }
 
   const deposit = Math.max(0, form.ticketAmount) + Math.max(0, form.airportTaxAmount);
-  const paidTicket = ticketPaidAmount(form, payments); const paidPackage = packagePaidAmount(form, payments); const totalPaid = sumPayments(payments);
+  const paidTicket = normalTwoPaymentFlow(form)&&primaryInvoice(form,invoices,'deposit')?Math.max(0,primaryReceived(form,primaryInvoice(form,invoices,'deposit')!,payments)):ticketPaidAmount(form, payments); const paidPackage = packagePaidAmount(form, payments); const totalPaid = sumPayments(payments);
   const supplementalRevenue = customerSupplementalSalesTotal(form, invoices);
   const supplementalCosts = customerSupplementalCostTotal(form, invoices);
   const activeAdditions = activeTravelerAdditions(form);
@@ -2527,7 +2541,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
           {(form.paymentPlan || 'installments') !== 'full_payment' && <MilestoneField label={th ? 'จัดทำ Invoice 2 แล้ว' : 'Invoice 2 prepared'} value={form.invoice2PreparedAt} onChange={(v) => set('invoice2PreparedAt', v)} onToday={() => markToday('invoice2PreparedAt')} th={th}/>}
           <MilestoneField label={th ? 'ได้รับวีซ่าจาก Land' : 'Visa received'} value={form.visaReceivedAt} onChange={(v) => set('visaReceivedAt', v)} onToday={() => markToday('visaReceivedAt')} th={th}/>
           <MilestoneField label={(form.paymentPlan || 'installments') === 'full_payment' ? (th ? 'ส่งวีซ่าให้ลูกค้า' : 'Visa sent') : (th ? 'ส่งวีซ่า + Invoice 2 ให้ลูกค้า' : 'Visa + Invoice 2 sent')} value={form.visaSentAt} onChange={(v) => set('visaSentAt', v)} onToday={() => markToday('visaSentAt')} th={th}/>
-          {(form.paymentPlan || 'installments') !== 'full_payment' && <MilestoneField label={th ? 'รับชำระค่าแพ็กเกจครบ' : 'Full package payment received'} value={form.fullPaymentReceivedAt} onChange={(v) => set('fullPaymentReceivedAt', v)} onToday={() => markToday('fullPaymentReceivedAt')} th={th}/>}
+          {!normalFlow&&(form.paymentPlan || 'installments') !== 'full_payment' && <MilestoneField label={th ? 'รับชำระค่าแพ็กเกจครบ' : 'Full package payment received'} value={form.fullPaymentReceivedAt} onChange={(v) => set('fullPaymentReceivedAt', v)} onToday={() => markToday('fullPaymentReceivedAt')} th={th}/>}
         </div>
         <div className="land-invoice-summary">
           <div><span>{th ? 'Land Invoice' : 'Land invoice'}</span><strong>{form.landInvoiceNo || '-'}</strong></div>
@@ -3031,7 +3045,7 @@ export function InvoicePreview({ value, settings, language, payments, invoices, 
   const invoicePassengerNames = ticketBatch?.passengerNames || [];
 
   async function updateStatus(next: PaymentStageStatus) {
-    if(normalTwoPaymentFlow(tracking)&&(isDeposit||isBalance)&&next==='paid'&&primaryReceived(tracking,invoice,payments)<invoice.amount-0.01){window.alert('กรุณาบันทึกรับชำระเงินจริงให้ครบก่อนเปลี่ยนสถานะ');return;}
+    if(normalTwoPaymentFlow(tracking)&&(isDeposit||isBalance)){const received=primaryReceived(tracking,invoice,payments);if(next==='paid'&&received<invoice.amount-0.01){window.alert('กรุณาบันทึกรับชำระเงินจริงให้ครบก่อนเปลี่ยนสถานะ');return;}if(next!=='paid'&&received>0.01){window.alert('มีรายการรับชำระแล้ว กรุณาตรวจสอบหรือคืนเงินก่อนเปลี่ยนสถานะ');return;}}
     setStatus(next);
     const now = new Date().toISOString();
     const updatedInvoice = { ...invoice, status: next, paidAt: next === 'paid' ? isoToday() : '', updatedAt: now } as PaymentInvoice;

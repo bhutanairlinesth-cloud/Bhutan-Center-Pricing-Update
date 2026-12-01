@@ -118,6 +118,34 @@ function metricFor(item: CustomerTracking, invoices: PaymentInvoice[], payments:
   };
 }
 
+
+function splitReceipt(amount:number, type:PaymentTransaction['type'], invoice?:PaymentInvoice) {
+  // Amounts are allocated proportionally to the issued document, never inferred from bank instructions.
+  const cents=(v:number)=>Math.round(v*100);
+  const signed=cents(amount);
+  const result={ticket:0,packageNet:0,vat:0,other:signed,estimated:false};
+  const ticket=invoice?.documentData?.kind==='ticket_added'||invoice?.installment==='deposit'||type==='ticket_deposit';
+  if(ticket){result.ticket=signed;result.other=0;return result;}
+  if(!invoice||invoice.status==='cancelled')return result;
+  if(!['package_balance','full_payment','supplemental','refund'].includes(type))return result;
+  const full=invoice.installment==='full';
+  const gross=cents(Number(invoice.amount));
+  const vat=cents(Number(invoice.vatAmount||0));
+  const batch=invoice.documentData?.ticketBatch;
+  const fare=batch?.fareTotalTHB,tax=batch?.airportTaxTotalTHB;
+  const ticketBase=full&&typeof fare==='number'&&typeof tax==='number'&&Number.isFinite(fare)&&Number.isFinite(tax)&&fare>=0&&tax>=0?cents(fare+tax):full?null:0;
+  if(type==='full_payment'&&!full)return result;
+  if(ticketBase===null||!Number.isFinite(gross)||!Number.isFinite(vat)||gross<=0||vat<0||ticketBase<0||ticketBase+vat>gross)return result;
+  // Refunds only allocated when linked to a non-cancelled document; overpayments remain unallocated.
+  const allocated=Math.sign(signed)*Math.min(Math.abs(signed),gross);
+  result.ticket=Math.round(allocated*ticketBase/gross);
+  result.vat=Math.round(allocated*vat/gross);
+  result.packageNet=allocated-result.ticket-result.vat;
+  result.other=signed-allocated;
+  result.estimated=(full||vat>0)&&Math.abs(allocated)!==gross;
+  return result;
+}
+
 function yearOf(value: string) {
   if (!value) return 0;
   const year = Number(value.slice(0, 4));
@@ -192,21 +220,36 @@ export function SalesDashboard({ trackings, invoices, payments, onOpenTracking }
   const invoiceById=new Map(invoices.map(i=>[i.id,i]));
   const bookingById=new Map(trackings.map(t=>[t.id,t]));
   const cashRows=payments.filter(p=>yearOf(p.paidAt)===year).map(p=>{
-    const invoice=invoiceById.get(p.invoiceId);
-    const isTicket=invoice?.documentData?.kind==='ticket_added'||invoice?.installment==='deposit'||p.type==='ticket_deposit';
-    const isPackage=!isTicket&&(p.type==='package_balance'||p.type==='full_payment'||p.type==='supplemental'||(p.type==='refund'&&!!invoice));
+    const booking=bookingById.get(p.trackingId);
+    const kind=p.type==='ticket_deposit'?'deposit':p.type==='package_balance'?'balance':p.type==='full_payment'?'full':null;
+    const candidates=kind?invoices.filter(i=>i.trackingId===p.trackingId&&i.installment===kind&&i.status!=='cancelled'):[];
+    const linked=p.invoiceId?invoiceById.get(p.invoiceId):undefined;
+    const invoice=p.invoiceId?(linked?.trackingId===p.trackingId?linked:undefined):candidates.length===1?candidates[0]:undefined;
     const amount=p.type==='refund'?-Math.abs(positive(p.amount)):positive(p.amount);
-    const destination=p.paymentConfirmation?.confirmedAt?p.paymentConfirmation.destination:'unverified';
-    return {p,invoice,booking:bookingById.get(p.trackingId),amount,destination,isPackage,isTicket};
+    const confirmed=p.paymentConfirmation;
+    const destination=confirmed?.confirmedAt&&['company_transfer','owner_transfer','card_or_other'].includes(confirmed.destination)?confirmed.destination:'unverified';
+    const split=splitReceipt(amount,p.type,invoice);
+    // Unlinked package payments remain in the review bucket: VAT cannot be allocated reliably.
+    return {p,invoice,booking,amount,destination,split};
   });
   const accountGroups=[
     {id:'company_transfer',label:th?'บัญชีบริษัท':'Company account'},
     {id:'owner_transfer',label:th?'บัญชีเจ้านาย':'Owner account'},
     {id:'card_or_other',label:th?'บัตร / ช่องทางอื่น':'Card / other'},
     {id:'unverified',label:th?'ยังไม่ยืนยันบัญชี':'Unverified destination'}
-  ].map(a=>({...a,package:cashRows.filter(r=>r.destination===a.id&&r.isPackage).reduce((n,r)=>n+r.amount,0),ticket:cashRows.filter(r=>r.destination===a.id&&r.isTicket).reduce((n,r)=>n+r.amount,0),other:cashRows.filter(r=>r.destination===a.id&&!r.isPackage&&!r.isTicket).reduce((n,r)=>n+r.amount,0),count:cashRows.filter(r=>r.destination===a.id).length}));
-  const packageCash=cashRows.filter(r=>r.isPackage).reduce((n,r)=>n+r.amount,0);
-  const actualCash=cashRows.reduce((n,r)=>n+r.amount,0);
+  ].map(a=>{
+    const rows=cashRows.filter(r=>r.destination===a.id);
+    const sum=(k:'ticket'|'packageNet'|'vat'|'other')=>rows.reduce((n,r)=>n+r.split[k],0)/100;
+    return {...a,packageNet:sum('packageNet'),vat:sum('vat'),package:sum('packageNet')+sum('vat'),ticket:sum('ticket'),other:sum('other'),total:rows.reduce((n,r)=>n+Math.round(r.amount*100),0)/100,count:rows.length};
+  });
+  const packageCash=accountGroups.reduce((n,a)=>n+a.package,0);
+  const actualCash=cashRows.reduce((n,r)=>n+Math.round(r.amount*100),0)/100;
+  const actualTicketCash=accountGroups.reduce((n,a)=>n+a.ticket,0);
+  const allocatedVat=accountGroups.reduce((n,a)=>n+a.vat,0);
+  const unallocatedCash=accountGroups.reduce((n,a)=>n+a.other,0);
+  const unallocatedCount=cashRows.filter(r=>r.split.other!==0).length;
+  const estimatedCount=cashRows.filter(r=>r.split.estimated).length;
+  const reconcileDifference=Math.round((actualCash-accountGroups.reduce((n,a)=>n+a.package+a.ticket+a.other,0))*100)/100;
   const vatDocuments=invoices.filter(i=>i.status!=='cancelled'&&yearOf(i.issueDate)===year&&positive(i.vatAmount)>0);
   const issuedVat=vatDocuments.reduce((n,i)=>n+positive(i.vatAmount),0);
   const issuedVatGross=vatDocuments.reduce((n,i)=>n+positive(i.amount),0);
@@ -294,12 +337,12 @@ export function SalesDashboard({ trackings, invoices, payments, onOpenTracking }
     <section className="dashboard-panel" style={{minWidth:0}}>
       <div className="dashboard-panel-head"><div><span>{th?'เงินรับจริงตามวันที่ชำระ':'ACTUAL RECEIPTS BY PAYMENT DATE'}</span><h3>{th?'รายงานแยกบัญชีรับเงิน':'Receiving account report'}</h3><small>{th?'ปีที่เลือก · รวมเงินคืนเป็นยอดติดลบ · ไม่ใช้บัญชีที่พิมพ์บน Invoice แทนหลักฐานรับเงินจริง':'Selected year · refunds deducted · verified actual destination only'}</small></div><Landmark/></div>
       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(170px,1fr))',gap:12,margin:'14px 0'}}>
-        {accountGroups.map(a=><article key={a.id} style={{border:'1px solid #e6dccd',borderRadius:12,padding:14,background:'#fffdf9'}}><small>{a.label}</small><div style={{fontSize:22,fontWeight:600,margin:'6px 0',color:'#59483b'}}>{formatTHB(a.package,language)}</div><small>{th?'ค่าแพ็กเกจ / ค่าบริการ (รวม VAT ถ้ามี)':'Package / service (gross)'}</small><div style={{fontSize:12,marginTop:8}}>{th?'ค่าตั๋ว':'Tickets'}: {formatTHB(a.ticket,language)}</div><div style={{fontSize:12}}>{th?'อื่น ๆ / ยังไม่แยกประเภท':'Other / unallocated'}: {formatTHB(a.other,language)}</div><div style={{fontWeight:600,fontSize:13,marginTop:8}}>{th?'รวมเข้าบัญชีสุทธิ':'Net account receipts'}: {formatTHB(a.package+a.ticket+a.other,language)}</div></article>)}
+        {accountGroups.map(a=><article key={a.id} style={{border:'1px solid #e6dccd',borderRadius:12,padding:14,background:'#fffdf9'}}><small>{a.label}</small><div style={{fontSize:22,fontWeight:600,margin:'6px 0',color:'#59483b'}}>{formatTHB(a.package,language)}</div><small>{th?'ค่าแพ็กเกจ / ค่าบริการ (รวม VAT ถ้ามี)':'Package / service (gross)'}</small><div style={{fontSize:12,marginTop:8}}>{th?'ค่าแพ็กเกจก่อน VAT':'Package net'}: {formatTHB(a.packageNet,language)}</div><div style={{fontSize:12}}>{th?'VAT จัดสรรตามเอกสาร':'Allocated VAT'}: {formatTHB(a.vat,language)}</div><div style={{fontSize:12,marginTop:8}}>{th?'ค่าตั๋ว':'Tickets'}: {formatTHB(a.ticket,language)}</div><div style={{fontSize:12}}>{th?'อื่น ๆ / ยังไม่แยกประเภท':'Other / unallocated'}: {formatTHB(a.other,language)}</div><div style={{fontWeight:600,fontSize:13,marginTop:8}}>{th?'รวมเข้าบัญชีสุทธิ':'Net account receipts'}: {formatTHB(a.total,language)}</div></article>)}
       </div>
       <div style={{display:'flex',flexWrap:'wrap',gap:24,padding:'12px 0',borderTop:'1px solid #e6dccd'}}><div><small>{th?'รวมค่าแพ็กเกจและค่าบริการรับจริง':'Total package and service receipts'}</small><h3>{formatTHB(packageCash,language)}</h3></div><div><small>{th?'รวมเงินรับจริงทุกช่องทาง':'Total net receipts, all channels'}</small><h3>{formatTHB(actualCash,language)}</h3></div></div>
-      <p style={{fontSize:12,color:'#82776b'}}>{th?'Full Payment แสดงทั้งรายการในกลุ่มแพ็กเกจ/บริการ (อาจรวมค่าตั๋ว) จนกว่าจะแยกองค์ประกอบได้ · รายการที่ยังไม่ยืนยันบัญชีจะไม่ถูกนับเข้าบัญชีบริษัทหรือเจ้านาย':'Full payments may include airfare; unverified payments are not assigned to company or owner.'}</p>
+      <div style={{display:'flex',flexWrap:'wrap',gap:24,fontSize:13,padding:'8px 0'}}><span>{th?'ค่าตั๋วรับจริงที่จัดสรรแล้ว':'Allocated ticket receipts'}: <b>{formatTHB(actualTicketCash,language)}</b></span><span>VAT ({th?'จัดสรร':'allocated'}): <b>{formatTHB(allocatedVat,language)}</b></span><span>{th?'ยอดยังไม่จัดสรร':'Unallocated'}: <b>{formatTHB(unallocatedCash,language)}</b> · {unallocatedCount} {th?'รายการ':'items'}</span></div><p style={{fontSize:12,color:reconcileDifference===0?'#187052':'#a23e32'}}>{th?'ตรวจยอดรวมทุกบัญชีกับเงินรับตามรายการ':'Reconciliation to transactions'}: {reconcileDifference===0?(th?'ตรงกัน':'Matched'):formatTHB(reconcileDifference,language)}</p><p style={{fontSize:12,color:'#82776b'}}>{th?'Full Payment และ VAT ที่ชำระบางส่วนจัดสรรตามสัดส่วนใบแจ้งหนี้ (ประมาณการ) ไม่ใช่การยืนยันส่วนที่โอนจริง · ยอดที่ขาดเอกสารหรือเกินเอกสารแยกเป็นยังไม่จัดสรร · ไม่อนุมานบัญชีจาก Invoice':'Partial full payments and VAT are allocated proportionally (estimate); unmatched or excess amounts remain unallocated. No inferred bank destination.'} {estimatedCount>0?(' · '+estimatedCount+(th?' รายการจัดสรรตามสัดส่วน':' proportionally allocated items')):''}</p>
       <button type="button" className="ghost-button" onClick={()=>setShowCashDetails(v=>!v)}>{showCashDetails?(th?'ซ่อนรายละเอียด':'Hide details'):(th?'ดูรายการรับเงินจริงรายลูกค้า':'Show receipt details')}</button>
-      {showCashDetails&&<div style={{marginTop:12}}><select value={cashFilter} onChange={e=>setCashFilter(e.target.value)}><option value="all">{th?'ทุกบัญชี':'All accounts'}</option>{accountGroups.map(a=><option value={a.id} key={a.id}>{a.label}</option>)}</select><div className="dashboard-table-scroll"><table className="dashboard-table"><thead><tr><th>{th?'วันที่รับ':'Date'}</th><th>{th?'ลูกค้า':'Customer'}</th><th>{th?'เอกสาร / อ้างอิง':'Document / reference'}</th><th>{th?'บัญชีรับเงินจริง':'Actual account'}</th><th>{th?'จำนวนเงิน':'Amount'}</th></tr></thead><tbody>{detailRows.map(r=><tr key={r.p.id}><td>{formatDate(r.p.paidAt,language)}</td><td>{r.booking?.customerName||'—'}</td><td>{r.invoice?.invoiceNo||r.p.reference||'—'}<small>{r.p.type}</small></td><td>{accountGroups.find(a=>a.id===r.destination)?.label}</td><td>{formatTHB(r.amount,language)}</td></tr>)}</tbody></table></div></div>}
+      {showCashDetails&&<div style={{marginTop:12}}><select value={cashFilter} onChange={e=>setCashFilter(e.target.value)}><option value="all">{th?'ทุกบัญชี':'All accounts'}</option>{accountGroups.map(a=><option value={a.id} key={a.id}>{a.label}</option>)}</select><div className="dashboard-table-scroll"><table className="dashboard-table"><thead><tr><th>{th?'วันที่รับ':'Date'}</th><th>{th?'ลูกค้า':'Customer'}</th><th>{th?'เอกสาร / อ้างอิง':'Document / reference'}</th><th>{th?'บัญชีรับเงินจริง':'Actual account'}</th><th>{th?'ค่าตั๋ว':'Ticket'}</th><th>{th?'แพ็กเกจก่อน VAT':'Package net'}</th><th>VAT</th><th>{th?'ยังไม่จัดสรร':'Unallocated'}</th><th>{th?'จำนวนเงิน':'Amount'}</th></tr></thead><tbody>{detailRows.map(r=><tr key={r.p.id}><td>{formatDate(r.p.paidAt,language)}</td><td>{r.booking?.customerName||'—'}</td><td>{r.invoice?.invoiceNo||r.p.reference||'—'}<small>{r.p.type}</small></td><td>{accountGroups.find(a=>a.id===r.destination)?.label}</td><td>{formatTHB(r.split.ticket/100,language)}</td><td>{formatTHB(r.split.packageNet/100,language)}</td><td>{formatTHB(r.split.vat/100,language)}{r.split.estimated?' *':''}</td><td>{formatTHB(r.split.other/100,language)}</td><td>{formatTHB(r.amount,language)}</td></tr>)}</tbody></table></div></div>}
     </section>
     <section className="dashboard-panel" style={{minWidth:0}}>
       <div className="dashboard-panel-head"><div><span>{th?'VAT ตามวันที่ออกใบแจ้งหนี้':'VAT BY INVOICE ISSUE DATE'}</span><h3>{th?'สรุป VAT และยอดขายก่อนภาษี':'VAT and net sales'}</h3></div><ReceiptText/></div>

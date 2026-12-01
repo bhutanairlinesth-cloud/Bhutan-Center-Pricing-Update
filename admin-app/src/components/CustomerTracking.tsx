@@ -145,9 +145,8 @@ function formatDraftTime(value: string, th: boolean) {
 }
 
 function isoToday() {
-  const d = new Date();
-  const offset = d.getTimezoneOffset();
-  return new Date(d.getTime() - offset * 60_000).toISOString().slice(0, 10);
+  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Bangkok',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+  return ['year','month','day'].map(k=>parts.find(p=>p.type===k)?.value||'').join('-');
 }
 function addDays(value: string, days: number) {
   if (!value) return '';
@@ -951,7 +950,16 @@ export function CustomerTrackingWorkspace(props: Props) {
     setEditing(existing);
   }
 
+  const issuingInvoice = React.useRef(false);
   async function issueInvoice(tracking: CustomerTracking, installment: InvoiceInstallment) {
+    const saved=props.invoices.find(x=>x.trackingId===tracking.id&&x.installment===installment&&x.status!=='cancelled');
+    if(saved){setInvoicePreview({tracking:props.trackings.find(x=>x.id===tracking.id)||tracking,invoice:saved});return;}
+    if(issuingInvoice.current)return;
+    if(tracking.status==='lost'||tracking.status==='completed'||tracking.closedAt){window.alert(th?'รายการนี้ปิดงานหรือยกเลิกแล้ว ไม่สามารถออกใบแจ้งหนี้ใหม่':'This booking is closed or cancelled.');return;}
+    if(!tracking.customerName.trim()){window.alert(th?'กรุณาระบุชื่อลูกค้าก่อนออก Invoice':'Enter a customer name before issuing an invoice.');return;}
+    if((tracking.paymentPlan==='full_payment'&&installment!=='full')||(tracking.paymentPlan!=='full_payment'&&installment==='full')){window.alert(th?'ประเภท Invoice ไม่ตรงกับแผนการชำระเงิน':'Invoice type does not match the payment plan.');return;}
+    issuingInvoice.current=true;
+    try {
     if (!mixedRateReady(tracking)) { window.alert(th ? 'กรุณากรอกราคาขายผู้ใหญ่ไทยและอินเดียให้ครบก่อนออก Invoice' : 'Enter all applicable Thai and Indian adult selling prices before issuing an invoice.'); return; }
     const needsTicketVerification = installment === 'deposit' || installment === 'full';
     if (needsTicketVerification) {
@@ -986,7 +994,7 @@ export function CustomerTrackingWorkspace(props: Props) {
       return;
     }
 
-    const existing = props.invoices.find((x) => x.trackingId === tracking.id && x.installment === installment && x.status !== 'cancelled');
+    const existing = undefined as PaymentInvoice | undefined;
     const now = new Date().toISOString();
     const dueDate = installment === 'balance' ? tracking.balanceDueDate : tracking.depositDueDate;
     let documentData = installment === 'deposit'
@@ -1105,6 +1113,7 @@ export function CustomerTrackingWorkspace(props: Props) {
     };
     await props.onSaveTracking(nextTracking);
     setInvoicePreview({ tracking: nextTracking, invoice });
+    } finally { issuingInvoice.current=false; }
   }
 
   async function createSupplementalInvoice(tracking: CustomerTracking, draft: { title: string; dueDate: string; note: string; lineItems: SupplementalInvoiceLine[] }) {
@@ -1472,6 +1481,7 @@ function TrackingEditor({ initialPaymentTab, open, item, isNewRecord, settings, 
   const [ticketChangePanelOpen, setTicketChangePanelOpen] = useState(false);
   const [supplementalPanelOpen, setSupplementalPanelOpen] = useState(false);
   const [paymentBusy, setPaymentBusy] = useState<string>('');
+  const paymentInFlight=React.useRef(false);
   const [slipInputKey, setSlipInputKey] = useState(0);
   const [draftSavedAt, setDraftSavedAt] = useState('');
   const [draftRestored, setDraftRestored] = useState(false);
@@ -1942,12 +1952,16 @@ function TrackingEditor({ initialPaymentTab, open, item, isNewRecord, settings, 
 
   async function addPayment() {
     if (!mixedRateReady(currentForm)) { window.alert(th ? 'กรุณากรอกราคาขายตามสัญชาติให้ครบก่อนรับชำระ' : 'Enter all applicable nationality selling prices before recording payment.'); return; }
-    if (paymentDraft.amount <= 0 || !paymentDraft.paidAt || paymentBusy) return;
+    if (!Number.isFinite(paymentDraft.amount) || paymentDraft.amount <= 0 || !paymentDraft.paidAt || paymentBusy || paymentInFlight.current) return;
+    if(paymentDraft.paidAt>isoToday()){window.alert(th?'วันที่รับชำระต้องไม่เกินวันนี้':'Payment date cannot be in the future.');return;}
+    if(!availablePaymentTypes.includes(paymentDraft.type)){window.alert(th?'กรุณาเลือกประเภทรายการรับชำระที่ถูกต้อง':'Select an applicable payment type.');return;}
+    if(paymentDraft.reference.trim()&&payments.some(x=>x.trackingId===currentForm.id&&x.type===paymentDraft.type&&x.paidAt===paymentDraft.paidAt&&Math.abs(x.amount-paymentDraft.amount)<0.005&&x.reference.trim()===paymentDraft.reference.trim())){if(!window.confirm(th?'พบรายการรับชำระที่มีวันที่ ยอดเงิน และเลขอ้างอิงตรงกัน ต้องการบันทึกซ้ำจริงหรือไม่?':'An identical payment reference, date and amount already exist. Record another payment?'))return;}
     if (paymentDraft.type === 'supplemental' && !paymentDraft.invoiceId) { window.alert(th ? 'กรุณาเลือก Invoice เพิ่มเติมที่รับชำระ' : 'Select the supplemental invoice being paid.'); return; }
     const confirmation = paymentDraft.type === 'package_balance' && actualDestination ? confirmedDestination(actualDestination) : null;
     if (paymentDraft.type === 'package_balance' && actualDestination && !confirmation) return;
     const now = new Date().toISOString();
     const paymentId = makeId('pay');
+    paymentInFlight.current=true;
     setPaymentBusy(paymentId);
     try {
       let slip = { path: '', fileName: '', mimeType: '', size: 0 };
@@ -2079,6 +2093,7 @@ function TrackingEditor({ initialPaymentTab, open, item, isNewRecord, settings, 
       // here so a failed Storage upload can never tear down the React screen.
       console.error('Payment upload/save failed', error);
     } finally {
+      paymentInFlight.current=false;
       setPaymentBusy('');
     }
   }

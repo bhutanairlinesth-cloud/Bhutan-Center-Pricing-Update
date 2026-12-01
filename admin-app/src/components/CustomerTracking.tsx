@@ -418,7 +418,7 @@ function addedTravelerAirfareTotal(item: CustomerTracking) {
 function addedTravelerAirportTaxTotal(item: CustomerTracking) {
   return activeTravelerAdditions(item).reduce((sum, entry) => sum + Math.max(0, entry.airportTaxPerPerson || 0) * Math.max(0, entry.passengerCount || 0), 0);
 }
-function totalAirfareAndTaxCost(item: CustomerTracking) {
+export function totalAirfareAndTaxCost(item: CustomerTracking) {
   return Math.max(0, item.ticketAmount || 0) + Math.max(0, item.airportTaxAmount || 0)
     + addedTravelerAirfareTotal(item) + addedTravelerAirportTaxTotal(item);
 }
@@ -458,7 +458,7 @@ function pendingTravelerTicketInvoices(item: CustomerTracking, invoices: Payment
 function totalTicketPaymentsReceived(item: CustomerTracking, invoices: PaymentInvoice[], payments: PaymentTransaction[]) {
   return ticketPaidAmount(item, payments) + addedTravelerTicketPaidAmount(item, invoices, payments);
 }
-function customerGrandTotal(item: CustomerTracking, invoices?: PaymentInvoice[]) {
+export function customerGrandTotal(item: CustomerTracking, invoices?: PaymentInvoice[]) {
   const extras = invoices ? customerSupplementalSalesTotal(item, invoices) : Math.max(0, item.supplementalInvoiceTotal || 0);
   return Math.max(0, item.totalAmount || 0) + extras;
 }
@@ -467,7 +467,7 @@ function customerGrandTotal(item: CustomerTracking, invoices?: PaymentInvoice[])
  * Added-traveller airfare/tax is already included in totalAirfareAndTaxCost(), so it
  * must not be deducted twice when calculating realized profit.
  */
-function supplementalNonTicketCostTotal(item: CustomerTracking, invoices: PaymentInvoice[]) {
+export function supplementalNonTicketCostTotal(item: CustomerTracking, invoices: PaymentInvoice[]) {
   const allSupplementalCosts = customerSupplementalCostTotal(item, invoices);
   const addedTravellerAirfareAndTax = addedTravelerAirfareTotal(item) + addedTravelerAirportTaxTotal(item);
   return Math.max(0, allSupplementalCosts - addedTravellerAirfareAndTax);
@@ -683,7 +683,7 @@ function invoiceSettled(invoice: PaymentInvoice | undefined, payments: PaymentTr
   if (!invoice || invoice.status === 'cancelled') return false;
   return invoice.status === 'paid' || invoicePaidAmount(invoice.id, payments) >= Math.max(0, invoice.amount || 0) - 0.01;
 }
-function customerVatAddOnTotal(item: CustomerTracking, invoices: PaymentInvoice[]) {
+export function customerVatAddOnTotal(item: CustomerTracking, invoices: PaymentInvoice[]) {
   return invoices
     .filter((invoice) => invoice.trackingId === item.id && invoice.status !== 'cancelled')
     .filter((invoice) => invoice.installment === 'balance' || invoice.installment === 'full' || isAgentVatServiceInvoice(invoice))

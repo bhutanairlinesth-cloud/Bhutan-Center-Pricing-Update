@@ -4,10 +4,10 @@ import { database } from './db/database';
 import { fetchProfile, isSupabaseConfigured, supabaseAuth } from './lib/supabase';
 import { CreateSystemUserInput, CustomerTracking, GlobalSettings, Hotel, PaymentInvoice, PaymentTransaction, QuotationRecord, TourAttraction, TourFestival, TourPackage, TourProgram, User } from './types';
 import { Login } from './components/Login';
-import { FrontOffice } from './components/FrontOffice';
+import { FrontOffice, QuotationPreview } from './components/FrontOffice';
 import { Admin } from './components/Admin';
-import { CustomerTrackingWorkspace } from './components/CustomerTracking';
-import { ToastItem, ToastStack } from './components/Ui';
+import { CustomerTrackingWorkspace, SavedReceiptPreview } from './components/CustomerTracking';
+import { ToastItem, ToastStack, Modal } from './components/Ui';
 import { useI18n } from './i18n';
 import { LOGO_CACHE_KEY } from './components/Brand';
 import { UnifiedDashboard } from './components/UnifiedDashboard';
@@ -36,7 +36,7 @@ function workspaceFromPath(pathname: string): Workspace {
 }
 
 
-type ReviewRow = { id: string; ref: string; customer: string; detail: string; date: string; status: string; amount?: number; trackingId?: string; invoiceId?: string; quotationId?: string };
+type ReviewRow = { id: string; ref: string; customer: string; detail: string; date: string; status: string; amount?: number; trackingId?: string; invoiceId?: string; quotationId?: string; receiptPaymentId?: string };
 function ReviewHub({trackings, invoices, payments, quotations, onOpen, onRefresh}: {trackings: CustomerTracking[]; invoices: PaymentInvoice[]; payments: PaymentTransaction[]; quotations: QuotationRecord[]; onOpen: (row: ReviewRow) => void; onRefresh: () => void}) {
   const [tab,setTab] = useState('bookings');
   const [q,setQ] = useState('');
@@ -48,7 +48,7 @@ function ReviewHub({trackings, invoices, payments, quotations, onOpen, onRefresh
     bookings: trackings.map(t=>({id:t.id,ref:t.sourceQuotationNo || t.id,customer:t.customerName,detail:t.packageName+' · '+t.passengerCount+' pax',date:t.travelStartDate,status:t.status,amount:t.grandTotalAmount ?? t.totalAmount,trackingId:t.id})),
     invoices: invoices.map(t=>({id:t.id,ref:t.invoiceNo,customer:byId.get(t.trackingId)?.customerName || '—',detail:t.title || 'Invoice '+t.sequenceNumber,date:t.issueDate,status:t.status,amount:t.amount,trackingId:t.trackingId,invoiceId:t.id})),
     payments: payments.map(t=>({id:t.id,ref:t.reference || t.id,customer:byId.get(t.trackingId)?.customerName || '—',detail:t.type,date:t.paidAt,status:t.paymentConfirmation?.destination || 'unverified',amount:t.amount,trackingId:t.trackingId})),
-    receipts: payments.flatMap(t=>{const v=t.paymentConfirmation?.acknowledgement;return v?[{id:t.id,ref:v.number,customer:v.customerName,detail:v.packageName,date:v.paidAt,status:'issued',amount:v.amount,trackingId:t.trackingId}]:[]}),
+    receipts: payments.flatMap(t=>{const v=t.paymentConfirmation?.acknowledgement;return v?[{id:t.id,ref:v.number,customer:v.customerName,detail:v.packageName,date:v.paidAt,status:'issued',amount:v.amount,trackingId:t.trackingId,receiptPaymentId:t.id}]:[]}),
   };
   const tabs=[['quotations','Quotations · ใบเสนอราคา'],['bookings','Bookings · ลูกค้า'],['invoices','Invoices · ใบแจ้งหนี้'],['payments','Payments · รับชำระ'],['receipts','Receipts · ใบเสร็จ']];
   const rows=groups[tab] || [];
@@ -65,7 +65,7 @@ function ReviewHub({trackings, invoices, payments, quotations, onOpen, onRefresh
     <section style={{background:'#fff',border:'1px solid #dce4df',borderRadius:12,padding:16,minWidth:0}}>
       <div style={{display:'flex',flexWrap:'wrap',gap:8,alignItems:'center',marginBottom:14}}><input aria-label="ค้นหา" placeholder="ค้นหาเลขที่เอกสาร ลูกค้า โปรแกรม..." value={q} onChange={e=>{setQ(e.target.value);setPage(1)}} style={{...button,flex:'1 1 210px',minWidth:0}}/><select aria-label="สถานะ" value={filter} onChange={e=>{setFilter(e.target.value);setPage(1)}} style={button}><option value="all">ทุกสถานะ</option>{statuses.map(v=><option key={v} value={v}>{labels[v]||v}</option>)}</select><small>{filtered.length} รายการ</small></div>
       <div style={{overflowX:'auto',maxWidth:'100%'}}><table style={{width:'100%',minWidth:760,borderCollapse:'collapse',fontSize:13}}><thead><tr style={{background:'#f3f6f4',textAlign:'left'}}>{['เลขอ้างอิง','ลูกค้า','รายละเอียด','วันที่','ยอด (บาท)','สถานะ','เปิด'].map(h=><th key={h} style={{padding:12,whiteSpace:'nowrap'}}>{h}</th>)}</tr></thead><tbody>
-      {filtered.slice((activePage-1)*20,activePage*20).map(t=><tr key={t.id} style={{borderBottom:'1px solid #e8eeea'}}><td style={{padding:12,fontWeight:700}}>{t.ref}</td><td style={{padding:12}}>{t.customer}</td><td style={{padding:12}}>{t.detail}</td><td style={{padding:12,whiteSpace:'nowrap'}}>{t.date?.slice(0,10)||'—'}</td><td style={{padding:12,textAlign:'right',whiteSpace:'nowrap'}}>{t.amount == null?'—':t.amount.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}</td><td style={{padding:12}}><span style={{background:['paid','won','issued','confirmed'].includes(t.status)?'#e1f0e8': '#eef1f4',padding:'4px 8px',borderRadius:12,whiteSpace:'nowrap'}}>{labels[t.status]||t.status}</span></td><td style={{padding:12}}><button style={button} onClick={()=>onOpen(t)} disabled={!t.trackingId&&!t.quotationId}>ดูรายละเอียด</button></td></tr>)}
+      {filtered.slice((activePage-1)*20,activePage*20).map(t=><tr key={t.id} style={{borderBottom:'1px solid #e8eeea'}}><td style={{padding:12,fontWeight:700}}>{t.ref}</td><td style={{padding:12}}>{t.customer}</td><td style={{padding:12}}>{t.detail}</td><td style={{padding:12,whiteSpace:'nowrap'}}>{t.date?.slice(0,10)||'—'}</td><td style={{padding:12,textAlign:'right',whiteSpace:'nowrap'}}>{t.amount == null?'—':t.amount.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}</td><td style={{padding:12}}><span style={{background:['paid','won','issued','confirmed'].includes(t.status)?'#e1f0e8': '#eef1f4',padding:'4px 8px',borderRadius:12,whiteSpace:'nowrap'}}>{labels[t.status]||t.status}</span></td><td style={{padding:12}}><button style={button} onClick={()=>onOpen(t)} disabled={!t.trackingId&&!t.quotationId&&!t.receiptPaymentId}>ดูรายละเอียด</button></td></tr>)}
       {!filtered.length&&<tr><td colSpan={7} style={{textAlign:'center',padding:32}}>ไม่พบรายการ</td></tr>}</tbody></table></div>
       <div style={{display:'flex',justifyContent:'flex-end',alignItems:'center',gap:12,marginTop:14}}><button style={button} disabled={activePage<=1} onClick={()=>setPage(activePage-1)}>ก่อนหน้า</button><span>{activePage} / {pages}</span><button style={button} disabled={activePage>=pages} onClick={()=>setPage(activePage+1)}>ถัดไป</button></div>
     </section>
@@ -90,6 +90,9 @@ export default function App() {
   const [currentPath, setCurrentPath] = useState(() => typeof window !== 'undefined' ? window.location.pathname : '/admin');
   const [loading, setLoading] = useState(true);
   const [reviewTarget,setReviewTarget] = useState<ReviewRow | null>(null);
+  const [savedDocument,setSavedDocument] = useState<ReviewRow | null>(null);
+  const archivedQuote = quotations.find(q=>q.id===savedDocument?.quotationId);
+  const archivedReceipt = payments.find(p=>p.id===savedDocument?.receiptPaymentId)?.paymentConfirmation?.acknowledgement;
   const [reviewMode,setReviewMode] = useState(true);
   const [loadError,setLoadError] = useState('');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -312,7 +315,7 @@ export default function App() {
     {!currentUser && <Login users={users} onSuccess={loginSuccess}/>} 
     {currentUser && settings && <UnifiedBackOfficeShell currentUser={currentUser} settings={settings} workspace={workspace} currentPath={currentPath} onNavigate={(next, path) => {setReviewTarget(null);setReviewMode(true);navigateWorkspace(next,path)}} onLogout={logout}>
       <div style={{padding:'10px 18px',background:'#fff2ce',color:'#654c15',fontWeight:700,display:'flex',flexWrap:'wrap',gap:10,alignItems:'center'}}>STAGING 2.0 — อ่านข้อมูลจริง / ไม่บันทึกข้อมูล <button onClick={()=>{setReviewTarget(null);setReviewMode(true);navigateWorkspace('dashboard')}}>ศูนย์เอกสาร</button><button onClick={()=>{setReviewMode(false);navigateWorkspace('dashboard')}}>Dashboard เดิม</button></div>
-      {workspace === 'dashboard' && reviewMode && <ReviewHub trackings={trackings} invoices={invoices} payments={payments} quotations={quotations} onRefresh={()=>void refresh()} onOpen={row=>{setReviewTarget(row);navigateWorkspace('tracking')}}/>}
+      {workspace === 'dashboard' && reviewMode && <ReviewHub trackings={trackings} invoices={invoices} payments={payments} quotations={quotations} onRefresh={()=>void refresh()} onOpen={row=>{if(row.quotationId||row.receiptPaymentId){setSavedDocument(row);return;}setReviewTarget(row);navigateWorkspace('tracking')}}/>}
       {workspace === 'dashboard' && !reviewMode && <UnifiedDashboard currentUser={currentUser} trackings={trackings} quotations={quotations} onOpenPricing={() => navigateWorkspace('front')} onOpenTracking={() => navigateWorkspace('tracking')} onOpenGrowth={() => navigateWorkspace('growth')} onOpenAdmin={() => navigateWorkspace('admin')} onLogout={logout}/>} 
       {workspace === 'front' && <FrontOffice settings={settings} packages={packages} currentUser={currentUser} onSaveQuotation={saveQuotation} onOpenDashboard={() => navigateWorkspace('dashboard')} onOpenTracking={() => navigateWorkspace('tracking')} onOpenAdmin={() => navigateWorkspace('admin')} onLogout={logout}/>} 
       {workspace === 'tourProgram' && <TourProgramBuilder currentUser={currentUser} trackings={trackings} programs={tourPrograms} attractions={tourAttractions} festivals={tourFestivals} onSave={saveTourProgram} onDelete={deleteTourProgram} onSaveAttraction={saveTourAttraction} onDeleteAttraction={deleteTourAttraction} onSaveFestival={saveTourFestival} onDeleteFestival={deleteTourFestival}/>} 
@@ -326,6 +329,8 @@ export default function App() {
       {false && workspace === 'growth' && <GrowthWorkspace currentUser={currentUser} packages={packages} trackings={trackings} quotations={quotations} onBack={() => navigateWorkspace('dashboard')} onLogout={logout}/>}
       {(workspace === 'admin' || workspace === 'growth') && <section style={{padding:24}}><h2>โหมดตรวจสอบ Staging</h2><p>ปิดการตั้งค่าและการตลาดชั่วคราวเพื่อป้องกันการแก้ไขระบบจริงหรือส่งข้อความจริง</p></section>}
     </UnifiedBackOfficeShell>}
+    {currentUser && settings && archivedQuote && <QuotationPreview open={true} onClose={()=>setSavedDocument(null)} result={archivedQuote.pricingResult} customer={{name:archivedQuote.customerName,phone:archivedQuote.phone,email:archivedQuote.email,invoiceAddress:archivedQuote.invoiceAddress,note:archivedQuote.note}} currentUser={{...currentUser,name:archivedQuote.createdByName || currentUser.name}} quotationNo={archivedQuote.quotationNo} issuedAt={archivedQuote.createdAt}/>}
+    {currentUser && settings && archivedReceipt && <Modal open={true} title="ใบเสร็จรับเงิน / Receipt" onClose={()=>setSavedDocument(null)} wide><SavedReceiptPreview receipt={archivedReceipt} settings={settings} onClose={()=>setSavedDocument(null)}/></Modal>}
     <ToastStack items={toasts} onDismiss={(id) => setToasts((list) => list.filter((item) => item.id !== id))}/>
   </>;
 }

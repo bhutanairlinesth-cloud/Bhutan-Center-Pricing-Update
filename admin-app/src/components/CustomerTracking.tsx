@@ -2465,7 +2465,7 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
         {ackPreview && <div className="payment-ack-preview">
           <div className="payment-ack-toolbar"><strong>{th ? 'ใบเสร็จรับเงิน' : 'Receipt'}</strong><button type="button" className="secondary-button" onClick={() => setAckPreview(null)}><X/>{th ? 'ปิด' : 'Close'}</button><button type="button" className="primary-button" onClick={() => void printElementAsA4('payment-ack-print-area', ackPreview.number)}><Download/>{th ? 'พิมพ์ / บันทึก PDF A4' : 'Print / Save A4 PDF'}</button></div>
           <article id="payment-ack-print-area" className="payment-ack-sheet">
-            <header><div className="payment-ack-brand">BHUTAN CENTER</div><div><h2>ใบเสร็จรับเงิน</h2><span>RECEIPT</span></div></header>
+            <header><div className="payment-ack-brand"><Brand logoUrl={settings.logoUrl}/></div><div><h2>ใบเสร็จรับเงิน</h2><span>RECEIPT</span></div></header>
             <div className="payment-ack-meta"><div><small>{th ? 'เลขที่เอกสาร' : 'Reference'}</small><b>{ackPreview.number}</b></div><div><small>{th ? 'วันที่ออกเอกสาร' : 'Issue date'}</small><b>{formatDate(ackPreview.issuedAt, language)}</b></div></div>
             <div className="payment-ack-meta"><div><small>{th ? 'ได้รับชำระเงินจาก' : 'Received from'}</small><b>{ackPreview.customerName}</b></div><div><small>{th ? 'อ้างอิง Invoice 2 (ถ้ามี)' : 'Invoice 2 reference (if available)'}</small><b>{ackPreview.invoiceNo || '—'}</b></div></div>
             <p>{ackPreview.packageName}{ackPreview.travelDate ? ' · ' + formatDate(ackPreview.travelDate, language) : ''}</p>

@@ -500,7 +500,33 @@ export interface CustomerTracking {
   updatedAt: string;
 }
 
+export type ActualPaymentDestination = 'owner_transfer' | 'company_transfer' | 'card_or_other';
+export interface PaymentAcknowledgement {
+  number: string;
+  issuedAt: string;
+  customerName: string;
+  invoiceNo: string;
+  packageName: string;
+  travelDate: string;
+  paidAt: string;
+  amount: number;
+  reference: string;
+  bankName: string;
+  accountName: string;
+  accountLast4: string;
+}
+export interface PaymentConfirmation {
+  destination: ActualPaymentDestination;
+  confirmedAt: string;
+  confirmedBy: string;
+  bankName?: string;
+  accountName?: string;
+  accountLast4?: string;
+  acknowledgement?: PaymentAcknowledgement;
+}
 export interface PaymentTransaction {
+  /** Actual destination verified by staff; never inferred from invoice settings. */
+  paymentConfirmation?: PaymentConfirmation;
   id: string;
   trackingId: string;
   /** Optional link to Invoice 3+ for separate payment tracking. */

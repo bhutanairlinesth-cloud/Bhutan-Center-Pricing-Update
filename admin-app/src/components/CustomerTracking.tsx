@@ -730,9 +730,53 @@ function paymentSummary(item: CustomerTracking, payments: PaymentTransaction[], 
   return 'pending';
 }
 
-export function getJourneyStage(item: CustomerTracking): JourneyStage {
+
+function normalTwoPaymentFlow(t:CustomerTracking){return t.channel!=='agent'&&t.paymentPlan!=='full_payment'&&!(t.travelerAdditions||[]).some(a=>a.status!=='cancelled');}
+function primaryInvoice(t:CustomerTracking,invoices:PaymentInvoice[],kind:'deposit'|'balance'){return invoices.find(i=>i.trackingId===t.id&&i.installment===kind&&i.status!=='cancelled');}
+function primaryReceived(t:CustomerTracking,i:PaymentInvoice,payments:PaymentTransaction[]){
+ const kind=i.installment==='deposit'?'ticket_deposit':'package_balance';
+ return roundMoney(payments.filter(p=>p.trackingId===t.id&&(p.invoiceId===i.id||(!p.invoiceId&&p.type===kind))).reduce((n,p)=>n+(p.type==='refund'?-Math.abs(p.amount):Math.max(0,p.amount)),0));
+}
+function primaryPaid(t:CustomerTracking,invoices:PaymentInvoice[],payments:PaymentTransaction[],kind:'deposit'|'balance'){
+ const i=primaryInvoice(t,invoices,kind);return Boolean(i&&i.amount>0&&primaryReceived(t,i,payments)>=i.amount-0.01);
+}
+function validNewDeadline(v:string){return /^\d{4}-\d{2}-\d{2}$/.test(v||'')&&v>=isoToday()&&!Number.isNaN(Date.parse(v+'T00:00:00Z'));}
+function normalMilestoneBlock(t:CustomerTracking,key:keyof CustomerTracking,invoices:PaymentInvoice[],payments:PaymentTransaction[]):string{
+ if(!normalTwoPaymentFlow(t))return '';
+ const paid1=primaryPaid(t,invoices,payments,'deposit'),paid2=primaryPaid(t,invoices,payments,'balance');
+ if(key==='invoice1SentAt'&&!primaryInvoice(t,invoices,'deposit'))return 'ออก Invoice 1 ก่อน';
+ if(key==='firstPaymentReceivedAt'||key==='fullPaymentReceivedAt'||key==='depositStatus'||key==='balanceStatus')return 'สถานะชำระเงินอัปเดตจากรายการรับชำระเท่านั้น';
+ if(key==='ticketSentAt'&&!paid1)return 'รับชำระ Invoice 1 ให้ครบก่อนส่งตั๋ว';
+ if(key==='documentsSentToLandAt'&&(!paid1||!t.ticketSentAt||!t.passportReceivedAt||!t.photoReceivedAt))return 'ชำระค่าตั๋ว ส่งตั๋ว และรับ Passport / รูปให้ครบก่อนส่ง Land';
+ if(key==='landInvoiceReceivedAt'&&(!t.documentsSentToLandAt||!(t.landInvoiceAmountUSD>0)))return 'ส่งเอกสารให้ Land และกรอกยอด Land Invoice USD ก่อน';
+ if(key==='invoice2PreparedAt'&&!primaryInvoice(t,invoices,'balance'))return 'ออก Invoice 2 จากส่วนใบแจ้งหนี้ก่อน';
+ if(key==='visaReceivedAt'&&(!t.documentsSentToLandAt||!t.landInvoiceReceivedAt||!paid1))return 'ดำเนินการเอกสารและ Land Invoice ให้ครบก่อน';
+ if(key==='visaSentAt'&&(!t.visaReceivedAt||!primaryInvoice(t,invoices,'balance')))return 'ได้รับวีซ่าและออก Invoice 2 ก่อนส่งลูกค้า';
+ if(key==='landPaidAt'&&(!paid1||!paid2||!t.visaSentAt||!(t.landInvoiceAmountUSD>0)||!(t.landExchangeRate>0)))return 'รับชำระครบ ส่งวีซ่า และกรอก USD / FX ก่อนบันทึกโอน LAND';
+ if(key==='readyToTravelAt'&&(!paid1||!paid2||!t.ticketSentAt||!t.visaSentAt||!t.landPaidAt||!t.itinerarySentAt))return 'ตรวจตั๋ว วีซ่า การรับชำระ โอน LAND และส่ง Itinerary ให้ครบ';
+ if(key==='tripReturnedAt'&&(!t.travelEndDate||t.travelEndDate>isoToday()))return 'ยังไม่ถึงวันเดินทางกลับ';
+ if(key==='feedbackRequestedAt'&&!t.tripReturnedAt)return 'บันทึกการเดินทางกลับก่อน';
+ if(key==='feedbackReceivedAt'&&!t.feedbackRequestedAt)return 'บันทึกการขอ Feedback ก่อน';
+ if(key==='closedAt'&&(!t.tripReturnedAt||!t.landPaidAt||!paid1||!paid2||sumPayments(paymentsFor(t.id,payments))<customerReceivableTotal(t,invoices)-0.01))return 'ตรวจวันกลับ การชำระ และต้นทุน LAND ให้ครบก่อนปิดงาน';
+ return '';
+}
+
+export function getJourneyStage(item: CustomerTracking, invoices?:PaymentInvoice[],payments?:PaymentTransaction[]): JourneyStage {
   if (item.status === 'lost') return 'cancelled';
   if (item.closedAt || item.status === 'completed') return 'closed';
+  if(invoices&&payments&&normalTwoPaymentFlow(item)){
+    const one=primaryInvoice(item,invoices,'deposit'),two=primaryInvoice(item,invoices,'balance');
+    if(!one)return item.flightPnr||item.flightReservedAt?'flight_reserved':item.bookingConfirmedAt||item.status==='won'?'booking_confirmed':item.quotationSentAt||item.status==='quote_sent'?'quotation_sent':'lead';
+    if(!primaryPaid(item,invoices,payments,'deposit'))return 'invoice_1_sent';
+    if(!item.ticketSentAt)return 'first_payment_received';
+    if(!item.documentsSentToLandAt)return 'ticket_sent';
+    if(!item.landInvoiceReceivedAt||!(item.landInvoiceAmountUSD>0))return 'documents_sent_to_land';
+    if(!two)return 'land_invoice_received';
+    if(!item.visaReceivedAt)return 'invoice_2_ready';
+    if(!item.visaSentAt)return 'visa_received';
+    if(!primaryPaid(item,invoices,payments,'balance'))return 'visa_sent';
+    if(!item.landPaidAt)return 'land_payment_pending';
+  }
   if (item.feedbackReceivedAt) return 'feedback_received';
   if (item.feedbackRequestedAt) return 'feedback_requested';
   if (item.tripReturnedAt) return 'returned';
@@ -785,8 +829,8 @@ function groupLabel(group: 'all' | 'sales' | 'booking' | 'visa' | 'travel' | 'af
     : { all: 'All', sales: 'Quotation', booking: 'Flight / Payment 1', visa: 'Visa / Payment 2', travel: 'Travel ready', after: 'Post-trip' };
   return labels[group];
 }
-export function nextRecommendedAction(item: CustomerTracking, th: boolean) {
-  const stage = getJourneyStage(item);
+export function nextRecommendedAction(item: CustomerTracking, th: boolean,invoices?:PaymentInvoice[],payments?:PaymentTransaction[]) {
+  const stage = getJourneyStage(item,invoices,payments);
   const map: Record<JourneyStage, [string, string]> = {
     lead: ['แจ้งราคาแพ็กเกจให้ลูกค้า', 'Send package quotation'], quotation_sent: ['ติดตามการยืนยันวันเดินทางและแพ็กเกจ', 'Follow up booking confirmation'],
     booking_confirmed: ['รับ Passport และรูปถ่ายให้ครบ', 'Collect passport and photo'], flight_reserved: ['ออกและส่ง Invoice 1 ค่าตั๋ว', 'Issue Invoice 1 for airfare'],
@@ -980,6 +1024,11 @@ export function CustomerTrackingWorkspace(props: Props) {
     const saved=props.invoices.find(x=>x.trackingId===tracking.id&&x.installment===installment&&x.status!=='cancelled');
     if(saved){setInvoicePreview({tracking:props.trackings.find(x=>x.id===tracking.id)||tracking,invoice:saved});return;}
     if(issuingInvoice.current)return;
+    if(normalTwoPaymentFlow(tracking)&&(installment==='deposit'||installment==='balance')){
+      if(!validNewDeadline(installment==='deposit'?tracking.depositDueDate:tracking.balanceDueDate)){window.alert('กรุณากำหนดวันครบกำหนดชำระ ตั้งแต่วันนี้เป็นต้นไป ก่อนออก Invoice');return;}
+      if(installment==='deposit'&&(!tracking.bookingConfirmedAt&&tracking.status!=='won'||!tracking.passportReceivedAt||!tracking.photoReceivedAt||!(tracking.ticketAmount>0)||!Number.isFinite(tracking.airportTaxAmount)||tracking.airportTaxAmount<0)){window.alert('กรุณายืนยันการจอง รับ Passport และรูปถ่าย พร้อมกรอก Fare / Tax ก่อนออก Invoice 1');return;}
+      if(installment==='balance'&&(!primaryPaid(tracking,props.invoices,props.payments,'deposit')||!tracking.documentsSentToLandAt||!tracking.landInvoiceReceivedAt||!(tracking.landInvoiceAmountUSD>0))){window.alert('กรุณารับชำระค่าตั๋วครบ ส่งเอกสารให้ Land และบันทึก Land Invoice ก่อนออก Invoice 2');return;}
+    }
     if(tracking.status==='lost'||tracking.status==='completed'||tracking.closedAt){window.alert(th?'รายการนี้ปิดงานหรือยกเลิกแล้ว ไม่สามารถออกใบแจ้งหนี้ใหม่':'This booking is closed or cancelled.');return;}
     if(!tracking.customerName.trim()){window.alert(th?'กรุณาระบุชื่อลูกค้าก่อนออก Invoice':'Enter a customer name before issuing an invoice.');return;}
     if((tracking.paymentPlan==='full_payment'&&installment!=='full')||(tracking.paymentPlan!=='full_payment'&&installment==='full')){window.alert(th?'ประเภท Invoice ไม่ตรงกับแผนการชำระเงิน':'Invoice type does not match the payment plan.');return;}
@@ -1004,7 +1053,7 @@ export function CustomerTrackingWorkspace(props: Props) {
         const proceed = window.confirm(th
           ? `พบรายชื่อ ${passengerNames.length} รายชื่อ แต่จำนวนผู้เดินทางในระบบคือ ${tracking.passengerCount} ท่าน\nต้องการออก Invoice ต่อหรือไม่?`
           : `There are ${passengerNames.length} passenger names, while the booking has ${tracking.passengerCount} passengers.\nContinue issuing the invoice?`);
-        if (!proceed) return;
+        if (!proceed||normalTwoPaymentFlow(tracking)) return;
       }
     }
 
@@ -1065,6 +1114,7 @@ export function CustomerTrackingWorkspace(props: Props) {
     const vatBaseAmount = tracking.channel === 'agent' && vatAllowed ? packagePortionForVat : packagePortionForVat;
     const vatAmount = vatEnabled ? roundMoney(vatBaseAmount * vatRatePercent / 100) : 0;
     const amount = roundMoney(invoiceSubtotalAmount + vatAmount);
+    if(!Number.isFinite(amount)||amount<=0){window.alert('ยอดใบแจ้งหนี้ต้องมากกว่า 0');return;}
     const preferredAccountType: PaymentAccountType = vatEnabled
       ? 'company'
       : (existing?.paymentAccountType || (installment === 'balance' ? 'owner' : 'company'));
@@ -1129,9 +1179,10 @@ export function CustomerTrackingWorkspace(props: Props) {
       paymentPlan: installment === 'full' ? 'full_payment' : (tracking.paymentPlan || 'installments'),
       depositStatus: installment === 'deposit' || installment === 'full' ? 'invoiced' : tracking.depositStatus,
       balanceStatus: installment === 'balance' || installment === 'full' ? 'invoiced' : tracking.balanceStatus,
-      invoice1SentAt: installment === 'deposit' ? (tracking.invoice1SentAt || isoToday()) : tracking.invoice1SentAt,
+      invoice1SentAt: installment === 'deposit' && !normalTwoPaymentFlow(tracking) ? (tracking.invoice1SentAt || isoToday()) : tracking.invoice1SentAt,
       invoice2PreparedAt: installment === 'balance' ? (tracking.invoice2PreparedAt || isoToday()) : tracking.invoice2PreparedAt,
-      nextAction: installment === 'full'
+      nextActionDueDate: normalTwoPaymentFlow(tracking)?dueDate:tracking.nextActionDueDate,
+      nextAction: normalTwoPaymentFlow(tracking)?(installment==='deposit'?'ติดตามชำระ Invoice 1 ตามกำหนด':'ติดตามวีซ่าและส่ง Invoice 2'):installment === 'full'
         ? (th ? 'ติดตามชำระ Full Payment ตามกำหนด' : 'Follow up the one-time full payment deadline')
         : tracking.nextAction,
       updatedAt: now,
@@ -1447,8 +1498,8 @@ function paymentTypeLabel(type: PaymentTransactionType, th: boolean) {
 }
 
 
-function bookingAction(item: CustomerTracking) {
-  const stage=getJourneyStage(item);
+function bookingAction(item: CustomerTracking,invoices?:PaymentInvoice[],payments?:PaymentTransaction[]) {
+  const stage=getJourneyStage(item,invoices,payments);
   const actions:Partial<Record<JourneyStage,{tab:string;th:string;en:string}>>={
     lead:{tab:'customer',th:'กรอกข้อมูลลูกค้า',en:'Customer details'},quotation_sent:{tab:'customer',th:'ยืนยันการจอง',en:'Confirm booking'},booking_confirmed:{tab:'flight',th:'กรอกเอกสารและ PNR',en:'Enter documents & PNR'},
     flight_reserved:{tab:'payment',th:'ออก Invoice 1',en:'Issue Invoice 1'},invoice_1_sent:{tab:'payment',th:'บันทึกรับชำระ',en:'Record payment'},first_payment_received:{tab:'flight',th:'ส่งตั๋วและเอกสาร',en:'Send tickets & documents'},ticket_sent:{tab:'flight',th:'ส่งเอกสารให้ Land',en:'Submit documents to land'},documents_sent_to_land:{tab:'flight',th:'บันทึกยอด Land',en:'Record land invoice'},land_invoice_received:{tab:item.paymentPlan==='full_payment'?'flight':'payment',th:item.paymentPlan==='full_payment'?'ดำเนินการวีซ่า':'ออก Invoice 2',en:item.paymentPlan==='full_payment'?'Process visa':'Issue Invoice 2'},invoice_2_ready:{tab:'flight',th:'ติดตามวีซ่า',en:'Follow up visa'},visa_received:{tab:'flight',th:'ส่งวีซ่าให้ลูกค้า',en:'Send visa'},visa_sent:{tab:'payment',th:'บันทึกรับชำระ',en:'Record payment'},full_payment_received:{tab:'land',th:'บันทึก FX และโอน Land',en:'Record FX & land transfer'},land_payment_pending:{tab:'land',th:'บันทึก FX และโอน Land',en:'Record FX & land transfer'},land_paid:{tab:'travel',th:'จัดทำและส่ง Itinerary',en:'Prepare & send itinerary'},itinerary_sent:{tab:'travel',th:'ตรวจความพร้อมเดินทาง',en:'Check travel readiness'},ready_to_travel:{tab:'travel',th:'ตรวจรายละเอียดเดินทาง',en:'Review travel'},traveling:{tab:'travel',th:'ติดตามการเดินทาง',en:'Monitor trip'},returned:{tab:'travel',th:'ติดตาม Feedback',en:'Follow up feedback'},feedback_requested:{tab:'travel',th:'บันทึก Feedback',en:'Record feedback'},feedback_received:{tab:'travel',th:'ปิดจบงาน',en:'Close case'}
@@ -1457,6 +1508,15 @@ function bookingAction(item: CustomerTracking) {
   const sections:Partial<Record<JourneyStage,string>>={lead:'01',quotation_sent:'01',booking_confirmed:'03',flight_reserved:'03I',invoice_1_sent:'05',first_payment_received:'03',ticket_sent:'04',documents_sent_to_land:'04',land_invoice_received:item.paymentPlan==='full_payment'?'04':'04I',invoice_2_ready:'04',visa_received:'04',visa_sent:'05',full_payment_received:'07',land_payment_pending:'07',land_paid:'08',itinerary_sent:'08',ready_to_travel:'08',traveling:'08',returned:'09',feedback_requested:'09',feedback_received:'09',closed:'09',cancelled:'01'};
   const action=actions[stage]||{tab:stage==='cancelled'?'customer':'travel',th:stage==='cancelled'?'ดูรายการยกเลิก':'ดูประวัติการเดินทาง',en:'View record'};
   return {...action,section:sections[stage]||'01'};
+}
+
+function NormalInvoiceStep({invoice,kind,amount,paid,deadline,onDeadline,onIssue,onOpen,onPay,blocked=false,language}:{invoice?:PaymentInvoice;kind:'deposit'|'balance';amount:number;paid:number;deadline:string;onDeadline:(v:string)=>void;onIssue:()=>void;onOpen:()=>void;onPay:()=>void;blocked?:boolean;language:'th'|'en'}){
+ const th=language==='th',remaining=Math.max(0,(invoice?.amount??amount)-paid),complete=Boolean(invoice&&remaining<=0.01),overdue=Boolean(invoice&&!complete&&invoice.dueDate&&invoice.dueDate<isoToday());
+ return <section style={{padding:16,border:'1px solid #e6dccd',borderLeft:'4px solid '+(complete?'#438563':overdue?'#b13b33':'#b18d51'),borderRadius:10,background:'#fff',display:'grid',gap:12}}>
+ <div style={{display:'flex',justifyContent:'space-between',alignItems:'start',gap:12,flexWrap:'wrap'}}><div><strong>{kind==='deposit'?'Invoice 1 — ค่าตั๋วเครื่องบิน':'Invoice 2 — ค่าแพ็กเกจ'}</strong><div style={{fontSize:12,color:'#82776b',marginTop:4}}>{invoice?.invoiceNo||'ยังไม่ได้ออกเอกสาร'}</div></div><span style={{fontSize:12,fontWeight:600,color:complete?'#236144':overdue?'#b13b33':'#875613'}}>{complete?'ชำระครบแล้ว':overdue?'เกินกำหนด':invoice?paid>0?'ชำระบางส่วน':'รอชำระ':'เตรียมออก Invoice'}</span></div>
+ <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(110px,1fr))',gap:8}}>{[['ยอดเรียกเก็บ',invoice?.amount??amount],['รับชำระ',paid],['คงเหลือ',remaining]].map(([label,value])=><div key={String(label)} style={{padding:10,background:'#f6f3ec',borderRadius:8}}><small style={{display:'block',color:'#82776b'}}>{label}</small><b style={{fontSize:17}}>{formatTHB(Number(value),language)}</b></div>)}</div>
+ {invoice?<><div>กำหนดชำระ: <b>{invoice.dueDate?formatDate(invoice.dueDate,language):'ไม่ระบุในเอกสารเดิม'}</b></div><div style={{display:'flex',gap:8,flexWrap:'wrap'}}>{!complete&&<button type="button" className="primary-button" onClick={onPay}><Check/>บันทึกรับชำระ</button>}<button type="button" className="secondary-button" onClick={onOpen}><FileText/>เปิด Invoice</button></div></>:<><label className="field"><span>กำหนดชำระเงิน *</span><input type="date" min={isoToday()} value={deadline||''} onChange={e=>onDeadline(e.target.value)} required/></label>{blocked?<small style={{color:'#875613'}}>ดำเนินการขั้นตอนก่อนหน้าให้ครบก่อนออก Invoice</small>:!validNewDeadline(deadline)?<small style={{color:'#875613'}}>เลือกกำหนดชำระก่อนออกใบแจ้งหนี้</small>:null}<button type="button" className="primary-button" disabled={blocked||!validNewDeadline(deadline)||!(amount>0)} onClick={onIssue}><ReceiptText/>ออก Invoice {kind==='deposit'?'1':'2'}</button></>}
+ </section>;
 }
 
 function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNewRecord, settings, packages, users, currentUser, payments, invoices, acknowledgementInvoices, allInvoices, onClose, onSave, onSavePayment, onDeletePayment, onSaveInvoice, onIssueInvoice, onCreateSupplementalInvoice, onCreateTravelerAddition, onOpenInvoice, onDeleteSupplementalInvoice, onUploadPaymentSlip, onGetPaymentSlipUrl, onDeletePaymentSlip }: {
@@ -1473,7 +1533,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
 }) {
   const { language } = useI18n();
   const th = language === 'th';
-  const [bookingTab,setBookingTab]=useState(()=>initialPaymentTab?'payment':item&&!isNewRecord?bookingAction(item).tab:'customer');
+  const [bookingTab,setBookingTab]=useState(()=>initialPaymentTab?'payment':item&&!isNewRecord?bookingAction(item,invoices,payments).tab:'customer');
   const [focusSection,setFocusSection]=useState<{section:string}|null>(null);
   const bookingRoot=React.useRef<HTMLDivElement>(null);
   const initializedBooking=React.useRef<string|null>(null);
@@ -1527,9 +1587,9 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
     if(!initialForm){initializedBooking.current=null;}
     else if(initializedBooking.current!==initialForm.id){
       initializedBooking.current=initialForm.id;
-      const target=initialPaymentTab?{tab:'payment',section:'05'}:isNewRecord?{tab:'customer',section:'01'}:bookingAction(initialForm);
+      const target=initialPaymentTab?{tab:'payment',section:'05'}:isNewRecord?{tab:'customer',section:'01'}:bookingAction(initialForm,invoices,payments);
       goToSection(target.tab,target.section);
-      const stage=getJourneyStage(initialForm);
+      const stage=getJourneyStage(initialForm,invoices,payments);
       setPaymentFormOpen(!initialPaymentTab&&(stage==='invoice_1_sent'||stage==='visa_sent')&&initialForm.balanceStatus!=='paid');
       const type:PaymentTransactionType=initialForm.paymentPlan==='full_payment'?'full_payment':stage==='visa_sent'?'package_balance':'ticket_deposit';
       setPaymentDraft({type,invoiceId:'',amount:0,paidAt:isoToday(),reference:'',note:'',slipFile:null});
@@ -1567,7 +1627,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
   // changed item from null to a new record.
   if (!form) return null;
   const currentForm = form;
-  const set = <K extends keyof CustomerTracking>(key: K, value: CustomerTracking[K]) => setForm((current) => current ? ({ ...current, [key]: value }) : current);
+  const set = <K extends keyof CustomerTracking>(key: K, value: CustomerTracking[K]) => {const blocker=normalMilestoneBlock(currentForm,key,invoices,payments);if(blocker&&value){window.alert(blocker);return;}setForm(current=>current?({...current,[key]:value}):current);};
 
   function saveDraftNow() {
     if (!form) return;
@@ -1761,7 +1821,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
     updatePricingFields({ singleRoomCount: nextCount, singleSupplementPerPerson: nextPerPerson });
   }
   const selectedPackage = packages.find((x) => x.id === currentForm.packageId);
-  const currentStage = getJourneyStage(currentForm);
+  const currentStage = getJourneyStage(currentForm,invoices,payments);
   const travelerAdditionLocked = Boolean(currentForm.tripReturnedAt || currentForm.closedAt);
   const pendingAddedTicketInvoices = pendingTravelerTicketInvoices(currentForm, invoices, payments);
   const addedInvoice1Documents = travelerTicketInvoicesFor(currentForm, invoices);
@@ -1775,7 +1835,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
     && currentForm.balanceStatus === 'paid'
     && Boolean(currentForm.fullPaymentReceivedAt);
   const fullPaymentPaidInFull = fullPaymentPaidByInvoice || fullPaymentPaidByTransaction || fullPaymentConfirmedInJourney;
-  const originalTicketPaidInFull = (currentForm.paymentPlan || 'installments') === 'full_payment'
+  const originalTicketPaidInFull = normalTwoPaymentFlow(currentForm)?primaryPaid(currentForm,invoices,payments,'deposit'):(currentForm.paymentPlan || 'installments') === 'full_payment'
     ? fullPaymentPaidInFull
     : ticketPaidAmount(currentForm, payments) >= Math.max(0, currentForm.depositAmount || 0) - 0.01;
   const canProceedToVisa = (currentForm.paymentPlan || 'installments') === 'full_payment'
@@ -1907,6 +1967,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
     if (isNewRecord) clearTrackingDraft(NEW_TRACKING_DRAFT_KEY);
   }
   async function markToday(key: keyof CustomerTracking) {
+    const blocker=normalMilestoneBlock(currentForm,key,invoices,payments);if(blocker){window.alert(blocker);return;}
     if (!mixedRateReady(currentForm)) { window.alert(th ? 'กรุณากรอกราคาขายตามสัญชาติให้ครบก่อนบันทึก' : 'Enter all applicable nationality selling prices before saving.'); return; }
     let next = { ...currentForm, [key]: isoToday() } as CustomerTracking;
     if (key === 'landPaidAt') {
@@ -1962,6 +2023,9 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
     if(!availablePaymentTypes.includes(paymentDraft.type)){window.alert(th?'กรุณาเลือกประเภทรายการรับชำระที่ถูกต้อง':'Select an applicable payment type.');return;}
     if(paymentDraft.reference.trim()&&payments.some(x=>x.trackingId===currentForm.id&&x.type===paymentDraft.type&&x.paidAt===paymentDraft.paidAt&&Math.abs(x.amount-paymentDraft.amount)<0.005&&x.reference.trim()===paymentDraft.reference.trim())){if(!window.confirm(th?'พบรายการรับชำระที่มีวันที่ ยอดเงิน และเลขอ้างอิงตรงกัน ต้องการบันทึกซ้ำจริงหรือไม่?':'An identical payment reference, date and amount already exist. Record another payment?'))return;}
     if (paymentDraft.type === 'supplemental' && !paymentDraft.invoiceId) { window.alert(th ? 'กรุณาเลือก Invoice เพิ่มเติมที่รับชำระ' : 'Select the supplemental invoice being paid.'); return; }
+    const normal=normalTwoPaymentFlow(currentForm);
+    const target=normal&&(paymentDraft.type==='ticket_deposit'||paymentDraft.type==='package_balance')?primaryInvoice(currentForm,invoices,paymentDraft.type==='ticket_deposit'?'deposit':'balance'):undefined;
+    if(normal&&(paymentDraft.type==='ticket_deposit'||paymentDraft.type==='package_balance')){if(!target){window.alert('กรุณาออก Invoice ก่อนบันทึกรับชำระ');return;}const remaining=Math.max(0,target.amount-primaryReceived(currentForm,target,payments));if(paymentDraft.amount>remaining+0.01){window.alert('ยอดรับเกินยอดคงเหลือของ Invoice กรุณาตรวจสอบ');return;}}
     const confirmation = actualDestination ? confirmedDestination(actualDestination) : null;
     if (actualDestination && !confirmation) return;
     const now = new Date().toISOString();
@@ -1995,7 +2059,8 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
       await onSavePayment(transaction);
       let next = currentForm;
       if (paymentDraft.type === 'ticket_deposit') {
-        if (paymentDraft.invoiceId) {
+        if(normal&&target){const complete=primaryReceived(currentForm,target,[...payments,transaction])>=target.amount-0.01;await onSaveInvoice({...target,status:complete?'paid':'invoiced',paidAt:complete?paymentDraft.paidAt:'',updatedAt:now});next={...next,depositStatus:complete?'paid':'invoiced',firstPaymentReceivedAt:complete?paymentDraft.paidAt:'',nextActionDueDate:complete?'':target.dueDate,nextAction:complete?'ส่งตั๋วเครื่องบินให้ลูกค้า':'ติดตามชำระ Invoice 1'};}
+        else if (paymentDraft.invoiceId) {
           const targetInvoice = invoices.find((invoice) => invoice.id === paymentDraft.invoiceId);
           if (targetInvoice) {
             const previousPaid = invoicePaidAmount(targetInvoice.id, payments);
@@ -2017,7 +2082,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
       }
       if (paymentDraft.type === 'package_balance') {
         const balanceInvoice = invoices.find((invoice) => invoice.trackingId === currentForm.id && invoice.installment === 'balance' && invoice.status !== 'cancelled');
-        const previousBalancePaid = balanceInvoice ? invoicePaidAmount(balanceInvoice.id, payments) : paidPackage;
+        const previousBalancePaid = balanceInvoice ? (normal?primaryReceived(currentForm,balanceInvoice,payments):invoicePaidAmount(balanceInvoice.id, payments)) : paidPackage;
         const packageReceivedAfter = previousBalancePaid + paymentDraft.amount;
         const packageDue = balanceInvoice?.amount ?? Math.max(0, packageSalesTotal(currentForm) - totalTicketPaymentsReceived(currentForm, invoices, payments));
         const fullyPaid = packageReceivedAfter >= packageDue - 0.01;
@@ -2026,7 +2091,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
         const serviceInvoice = agentVatServiceInvoices(currentForm, invoices).find((invoice) => invoice.status !== 'cancelled');
         const serviceComplete = !serviceInvoice || invoiceSettled(serviceInvoice, payments);
         const collectionComplete = fullyPaid && serviceComplete;
-        next = { ...next, balanceStatus: collectionComplete ? 'paid' : 'invoiced', fullPaymentReceivedAt: collectionComplete ? (next.fullPaymentReceivedAt || paymentDraft.paidAt) : next.fullPaymentReceivedAt };
+        next = { ...next, balanceStatus: collectionComplete ? 'paid' : 'invoiced', fullPaymentReceivedAt: collectionComplete ? (next.fullPaymentReceivedAt || paymentDraft.paidAt) : next.fullPaymentReceivedAt,...(normal?{nextActionDueDate:collectionComplete?'':balanceInvoice?.dueDate||'',nextAction:collectionComplete?'บันทึก FX และโอน LAND':'ติดตามชำระ Invoice 2'}:{}) };
       }
       if (paymentDraft.type === 'full_payment') {
         const fullInvoice = invoices.find((invoice) => invoice.trackingId === currentForm.id && invoice.installment === 'full' && invoice.status !== 'cancelled');
@@ -2270,15 +2335,18 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
   const steps=th?['เสนอราคา','จองตั๋ว / งวด 1','วีซ่า / งวด 2','พร้อมเดินทาง','หลังเดินทาง']:['Quotation','Flight / payment 1','Visa / payment 2','Ready to travel','After travel'];
   const stepTabs=['customer','flight','flight','travel','travel'];
   const completedMilestones=[Boolean(form.flightPnr?.trim() || form.flightReservedAt),Boolean(form.ticketSentAt&&form.documentsSentToLandAt),Boolean(form.landInvoiceAmountUSD>0),Boolean(form.visaReceivedAt&&form.visaSentAt),Boolean(form.landPaidAt),Boolean(form.itinerarySentAt&&form.readyToTravelAt),Boolean(form.closedAt||form.status==='completed')].filter(Boolean).length;
-  const action=bookingAction(form);
+  const action=bookingAction(form,invoices,payments);
   const nextTab=action.tab;
   const nextInvoice=currentStage==='flight_reserved'?(form.paymentPlan==='full_payment'?'full':'deposit'):currentStage==='land_invoice_received'&&form.paymentPlan!=='full_payment'?'balance':null;
   const blockedInvoice=nextInvoice==='balance'&&(!canProceedToVisa||!(form.landInvoiceAmountUSD>0));
+  const normalFlow=normalTwoPaymentFlow(form);
+  const one=primaryInvoice(form,invoices,'deposit'),two=primaryInvoice(form,invoices,'balance');
+  function openNormalPayment(kind:'deposit'|'balance') {const inv=kind==='deposit'?one:two;if(!inv)return;setPaymentDraft({type:kind==='deposit'?'ticket_deposit':'package_balance',invoiceId:'',amount:Math.max(0,roundMoney(inv.amount-primaryReceived(form,inv,payments))),paidAt:isoToday(),reference:'',note:'',slipFile:null});setActualDestination('');setPaymentFormOpen(true);goToSection('payment','05');}
   return <div className="bo-booking-detail" ref={bookingRoot} data-tab={bookingTab}>
     <style>{".bo-booking-detail .bo-pay-overview{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:10px;margin:0 0 18px}.bo-pay-overview>div{padding:12px;background:#f6f3ec;border:1px solid #e6dccd;border-radius:9px;min-width:0}.bo-pay-overview small,.bo-pay-toolbar small,.bo-pay-record-meta small,.bo-pay-date{display:block;color:#82776b;font-size:12px;margin-bottom:4px}.bo-pay-overview strong{font-size:19px;overflow-wrap:anywhere}.bo-pay-positive{color:#315f50!important}.bo-pay-negative{color:#a23e32!important}.bo-pay-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin:12px 0}.bo-booking-detail .bo-pay-form{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))!important;align-items:start!important;gap:14px!important;padding:14px;border:1px solid #e6dccd;border-radius:10px;background:#faf8f2;margin-bottom:16px}.bo-booking-detail .bo-pay-form>*{grid-column:auto!important;min-width:0;max-width:100%}.bo-booking-detail .bo-pay-form .payment-note,.bo-booking-detail .bo-pay-form .payment-slip-picker{grid-column:1/-1!important}.bo-booking-detail .bo-pay-form input,.bo-booking-detail .bo-pay-form select{width:100%;min-width:0;box-sizing:border-box}.bo-booking-detail .bo-pay-form .payment-add-button{grid-column:1/-1!important;justify-self:end}.bo-pay-ledger{display:grid;gap:12px;min-width:0}.bo-pay-record{border:1px solid #e6dccd;border-radius:10px;padding:14px;min-width:0;background:#fff;scroll-margin-top:24px}.bo-pay-selected{border:2px solid #b18d51;box-shadow:0 0 0 3px #b18d5122}.bo-pay-record-head{display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap}.bo-pay-type{font-size:15px;display:block}.bo-pay-amount{font-size:20px;color:#315f50}.bo-pay-record-meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:10px 0;overflow-wrap:anywhere;font-size:13px}.bo-pay-record-actions{border-top:1px solid #e6dccd;padding-top:12px;display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start;justify-content:space-between}.bo-booking-detail .bo-pay-record-actions .payment-slip-actions,.bo-booking-detail .bo-pay-record-actions .payment-ack-actions{display:flex!important;flex-wrap:wrap!important;align-items:center;gap:8px;min-width:0;max-width:100%;grid-column:auto!important}.bo-pay-record-actions .payment-slip-actions small{flex-basis:100%;max-width:100%;overflow-wrap:anywhere;white-space:normal}.bo-pay-record-actions select{max-width:100%;min-height:36px;border:1px solid #e6dccd;border-radius:8px;background:#fff;padding:5px}.bo-pay-record-actions button,.bo-pay-record-actions label{max-width:100%;white-space:normal}.bo-booking-detail .bo-pay-record-actions .danger{margin-left:0}.bo-pay-record-actions .payment-ack-issue{white-space:normal}@media(max-width:600px){.bo-pay-record{padding:12px}.bo-booking-detail .bo-pay-form{padding:10px}.bo-pay-record-actions{display:grid;grid-template-columns:minmax(0,1fr)}.bo-pay-overview strong{font-size:16px}}"}</style><style>{".bo-booking-detail .bo-pay-metric-neutral{background:#f6f3ec}.bo-booking-detail .bo-pay-metric-paid{background:#edf6ef;border-color:#c5decd}.bo-booking-detail .bo-pay-metric-due{background:#fff4e5;border-color:#ead1a5}.bo-booking-detail .bo-pay-toolbar{padding:13px;border-radius:10px}.bo-pay-done{background:#edf6ef;border:1px solid #c5decd}.bo-pay-due{background:#fff4e5;border:1px solid #ead1a5}.bo-booking-detail .bo-pay-record{border-left:4px solid #6e9d81;padding:16px}.bo-booking-detail .bo-pay-attention{border-left-color:#c18b30;background:#fffdfa}.bo-pay-status{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;border-radius:5px;padding:5px 8px;margin-bottom:8px}.bo-pay-status-ok{color:#236144;background:#e7f2ea}.bo-pay-status-wait{color:#875613;background:#fff0d4}.bo-pay-type{font-size:16px}.bo-pay-account{display:inline-block;padding:5px 8px;border-radius:5px;background:#f1f1ed;color:#5e584e}.bo-pay-company{color:#234f83;background:#e9f0fb}.bo-pay-owner{color:#69502a;background:#f3e7cb}.bo-pay-action-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px}.bo-booking-detail .bo-pay-primary,.bo-booking-detail .bo-pay-secondary,.bo-booking-detail .bo-pay-document,.bo-booking-detail .bo-pay-delete{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:9px 12px;border-radius:8px;font-size:13px;font-weight:600;line-height:1.4;white-space:normal;cursor:pointer;box-sizing:border-box;max-width:100%}.bo-booking-detail .bo-pay-primary{background:#59483b;color:white;border:1px solid #59483b}.bo-booking-detail .bo-pay-document{background:#e8f3ed;color:#235e44;border:1px solid #a7ceb6}.bo-booking-detail .bo-pay-secondary{background:white;color:#51463a;border:1px solid #d9cfbd}.bo-booking-detail .bo-pay-delete{background:white;color:#ad3535;border:1px solid #e7b8b8}.bo-booking-detail button:disabled{opacity:.5;cursor:not-allowed}.bo-pay-finished{display:inline-flex;align-items:center;gap:6px;color:#315f50;font-size:13px;font-weight:500}.bo-pay-tools{margin-top:12px;padding:12px;border:1px solid #e6dccd;background:#f8f5ef;border-radius:8px}.bo-pay-tools-account{display:flex;flex-wrap:wrap;align-items:end;gap:10px}.bo-pay-tools-account .field{flex:1 1 160px}.bo-pay-upload{position:relative;overflow:hidden}.bo-pay-upload input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}@media(max-width:600px){.bo-pay-action-bar>*{flex:1 1 135px}.bo-booking-detail .bo-pay-record{padding:12px}}"}</style><style>{"\n.bo-booking-detail{padding:22px 24px 95px;max-width:1500px;margin:0 auto;min-width:0;color:#3b332a}\n.bo-booking-detail .bo-booking-head{display:flex;align-items:center;gap:12px;margin:12px 0 26px}\n.bo-booking-detail .bo-booking-head h1{font-size:25px;margin:0;font-weight:500}\n.bo-booking-detail .bo-booking-progress{padding:12px 24px 16px;margin-bottom:26px}\n.bo-booking-detail .bo-progress-steps{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}\n.bo-booking-detail .bo-progress-steps button{border:0;border-top:4px solid #dfd8c9;background:transparent;padding:8px 2px;color:#82776b;font-size:11px;text-align:center}\n.bo-booking-detail .bo-progress-steps button.complete{border-color:#59483b;color:#59483b}\n.bo-booking-detail .bo-progress-steps button.current{border-color:#b18d51;color:#59483b;font-weight:600}\n.bo-booking-detail .bo-next-step{border:1px solid #e6dccd;border-radius:12px;background:#faf7ef;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:8px 0 10px}\n.bo-booking-detail .bo-next-step strong{display:block;font-size:18px;margin:3px 0}\n.bo-booking-detail .bo-next-step small,.bo-booking-detail .bo-next-step p{color:#82776b;font-size:13px;margin:0}\n.bo-booking-detail .bo-gold-btn{background:#b18d51;border:1px solid #b18d51;color:#fff;border-radius:999px;padding:12px 20px;font-weight:600;min-height:42px}\n.bo-booking-detail .bo-detail-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(250px,1fr);gap:20px;align-items:start}\n.bo-booking-detail .bo-booking-tabs{display:flex;gap:12px;overflow-x:auto;white-space:nowrap;border-bottom:1px solid #e6dccd;margin-bottom:16px}\n.bo-booking-detail .bo-booking-tabs button{padding:12px 5px;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:#82776b;font-size:13px}\n.bo-booking-detail .bo-booking-tabs button.active{color:#59483b;border-bottom-color:#59483b;font-weight:600}\n.bo-booking-detail .bo-editor-content{min-width:0;display:grid;gap:12px}\n.bo-booking-detail .journey-workflow-section{background:#fffdf9;border:1px solid #e6dccd;border-radius:8px;padding:18px 24px;min-width:0;box-shadow:0 8px 24px #40332308}\n.bo-booking-detail .journey-section-title{border-bottom:1px solid #e6dccd;padding:0 0 15px;margin-bottom:16px}\n.bo-booking-detail .journey-section-title h3{font-size:16px;color:#3b332a;margin:0}\n.bo-booking-detail .journey-section-title>span,.bo-booking-detail .journey-section-title>i{display:none}\n.bo-booking-detail .journey-section-title p{display:none}\n.bo-booking-detail .tracking-form-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}\n.bo-booking-detail .field{min-width:0}\n.bo-booking-detail .field input,.bo-booking-detail .field select,.bo-booking-detail .field textarea{max-width:100%;border-radius:10px;border-color:#d9ded9;background:#fff}\n.bo-booking-detail .bo-summary{display:grid;gap:12px;position:sticky;top:12px;min-width:0}\n.bo-booking-detail .bo-summary .bo-section-card{padding:16px}\n.bo-booking-detail .bo-summary h3{font-size:12px;font-weight:500;color:#82776b;margin:0 0 12px}\n.bo-booking-detail .bo-summary-row{display:flex;justify-content:space-between;align-items:start;gap:12px;border-bottom:1px solid #ede9df;padding:9px 0;font-size:13px}\n.bo-booking-detail .bo-summary-row:last-child{border-bottom:0}\n.bo-booking-detail .bo-summary-row span{color:#82776b}\n.bo-booking-detail .bo-summary-row b{font-weight:500;text-align:right;overflow-wrap:anywhere}\n.bo-booking-detail .bo-summary-row button{background:none;border:0;color:#315f50;text-align:right;overflow-wrap:anywhere}\n.bo-booking-detail .bo-booking-footer{position:sticky;bottom:0;z-index:25;margin:22px -24px -95px;padding:12px 24px;background:#fbf8f3ee;backdrop-filter:blur(8px);border-top:1px solid #e6dccd;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}\n.bo-booking-detail .bo-booking-footer .tracking-modal-draft-actions{display:flex;gap:8px;align-items:center}\n.bo-booking-detail .bo-booking-footer .primary-button{background:#b18d51;border-color:#b18d51;border-radius:999px}\n.bo-booking-detail .bo-editor-content>[data-step]{display:none}\n.bo-booking-detail[data-tab=customer] .bo-editor-content>[data-step=\"01\"],.bo-booking-detail[data-tab=customer] .bo-editor-content>[data-step=\"10\"],.bo-booking-detail[data-tab=package] .bo-editor-content>[data-step=\"02\"],.bo-booking-detail[data-tab=flight] .bo-editor-content>[data-step=\"03\"],.bo-booking-detail[data-tab=flight] .bo-editor-content>[data-step=\"04\"],.bo-booking-detail[data-tab=payment] .bo-editor-content>[data-step=\"03I\"],.bo-booking-detail[data-tab=payment] .bo-editor-content>[data-step=\"04I\"],.bo-booking-detail[data-tab=payment] .bo-editor-content>[data-step=\"05\"],.bo-booking-detail[data-tab=payment] .bo-editor-content>[data-step=\"06\"],.bo-booking-detail[data-tab=land] .bo-editor-content>[data-step=\"07\"],.bo-booking-detail[data-tab=travel] .bo-editor-content>[data-step=\"08\"],.bo-booking-detail[data-tab=travel] .bo-editor-content>[data-step=\"09\"],.bo-booking-detail[data-tab=travel] .bo-editor-content>[data-step=\"10\"]{display:block}\n@media(max-width:1100px){.bo-booking-detail .bo-detail-grid{grid-template-columns:minmax(0,1fr)}.bo-booking-detail .bo-summary{position:static;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}}\n@media(max-width:600px){.bo-booking-detail{padding:12px 10px 80px}.bo-booking-detail .tracking-form-grid{grid-template-columns:minmax(0,1fr)}.bo-booking-detail .tracking-form-grid .span-2{grid-column:1/-1}.bo-booking-detail .journey-workflow-section{padding:14px}.bo-booking-detail .bo-booking-footer{margin-left:-10px;margin-right:-10px;padding:10px}}\n"}</style>
     <small style={{color:'#82776b'}}>{th?'การจอง':'Bookings'} › {isNewRecord?(th?'จองใหม่':'New booking'):(form.sourceQuotationNo||form.customerName)}</small>
     <header className="bo-booking-head"><button className="bo-sidebar-toggle" type="button" onClick={requestClose}><ArrowLeft size={16}/></button><div><h1>{form.opportunityName||form.customerName||(th?'สร้างการจองใหม่':'New booking')}</h1><small style={{color:'#82776b'}}>{form.customerName}</small></div><span className={'bo-tag '+(form.status==='lost'?'red':form.status==='won'?'green':'')}>{trackingStatusLabel(form.status,th)}</span></header>
-    <section className="bo-section-card bo-booking-progress"><div className="bo-progress-steps">{steps.map((label,index)=><button type="button" key={label} className={index<progressIndex?'complete':index===progressIndex?'current':''} onClick={()=>setBookingTab(stepTabs[index])}>{label}</button>)}</div><div className="bo-next-step"><div><small>{th?'ขั้นตอนปัจจุบัน':'Current step'}</small><strong>{stageLabel(currentStage,th)}</strong><p>{form.nextAction||nextRecommendedAction(form,th)}</p></div>{currentStage!=='closed'&&currentStage!=='cancelled'&&<button type="button" className="bo-gold-btn" onClick={()=>{if(action.section==='05'&&balance>0)setPaymentFormOpen(true);goToSection(nextTab,action.section);if(nextInvoice&&!blockedInvoice)void onIssueInvoice(normalizeBeforeSave(),nextInvoice)}}>{nextInvoice?(nextInvoice==='full'?'ออก Invoice Full Payment':nextInvoice==='balance'?(blockedInvoice?'ตรวจเงื่อนไข Invoice 2':'ออก Invoice 2'):'ออก Invoice 1'):(action?(th?action.th:action.en):(th?'ไปขั้นตอนถัดไป':'Open current action'))}</button>}</div><small style={{color:'#82776b'}}>{th?'ทำแล้ว':'Completed'} {completedMilestones} {th?'จาก':'of'} 7</small></section>
+    <section className="bo-section-card bo-booking-progress"><div className="bo-progress-steps">{steps.map((label,index)=><button type="button" key={label} className={index<progressIndex?'complete':index===progressIndex?'current':''} onClick={()=>setBookingTab(stepTabs[index])}>{label}</button>)}</div><div className="bo-next-step"><div><small>{th?'ขั้นตอนปัจจุบัน':'Current step'}</small><strong>{stageLabel(currentStage,th)}</strong><p>{normalFlow?nextRecommendedAction(form,th,invoices,payments):form.nextAction||nextRecommendedAction(form,th)}</p></div>{currentStage!=='closed'&&currentStage!=='cancelled'&&<button type="button" className="bo-gold-btn" onClick={()=>{if(normalFlow&&currentStage==='invoice_1_sent'){openNormalPayment('deposit');return;}if(normalFlow&&currentStage==='visa_sent'){openNormalPayment('balance');return;}if(action.section==='05'&&balance>0)setPaymentFormOpen(true);goToSection(nextTab,action.section);if(nextInvoice&&!blockedInvoice&&!normalFlow)void onIssueInvoice(normalizeBeforeSave(),nextInvoice)}}>{normalFlow&&nextInvoice?(th?'กำหนด Deadline / ออก Invoice':'Set deadline / issue invoice'):nextInvoice?(nextInvoice==='full'?'ออก Invoice Full Payment':nextInvoice==='balance'?(blockedInvoice?'ตรวจเงื่อนไข Invoice 2':'ออก Invoice 2'):'ออก Invoice 1'):(action?(th?action.th:action.en):(th?'ไปขั้นตอนถัดไป':'Open current action'))}</button>}</div><small style={{color:'#82776b'}}>{th?'ทำแล้ว':'Completed'} {completedMilestones} {th?'จาก':'of'} 7</small></section>
     <div className="bo-detail-grid"><div style={{minWidth:0}}><small style={{color:'#82776b'}}>{th?'ข้อมูลการจอง':'Booking information'}</small><nav className="bo-booking-tabs" role="tablist">{tabIds.map((id,index)=><button type="button" role="tab" aria-selected={bookingTab===id} className={bookingTab===id?'active':''} key={id} onClick={()=>setBookingTab(id)}>{tabLabels[index]}</button>)}</nav><div className="bo-editor-content">
       <WorkflowSection number="01" icon={<MessageSquareText/>} title={th ? 'เสนอราคาและยืนยันการจอง' : 'Quotation & booking confirmation'} subtitle={th ? 'เริ่มจากแจ้งราคา จนลูกค้ายืนยันวันเดินทางและแพ็กเกจ' : 'From quotation to confirmed travel dates and package.'}>
         <div className="tracking-form-grid">
@@ -2480,7 +2548,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
           <button className="primary-button" type="button" onClick={() => onIssueInvoice(normalizeBeforeSave(), 'full')}><ReceiptText/>{th ? 'เปิด / ออก Invoice Full Payment' : 'Open / issue Full Payment invoice'}</button>
           <small className="invoice-requirement-note">{th ? 'หากต้องการใบกำกับภาษี สามารถเปิด VAT ในหน้า Invoice ได้ โดย VAT จะคิดเฉพาะส่วนค่าแพ็กเกจหลังหักค่าตั๋วและภาษีสนามบิน' : 'If a tax invoice is required, enable VAT in the invoice. VAT is calculated only on the package portion after airfare and airport tax.'}</small>
         </div> : <>
-          <div className="installment-card first journey-invoice-card"><div className="installment-head"><span>1</span><div><b>{th ? 'Invoice 1 — ค่าตั๋วเครื่องบินทั้งหมด + ภาษีสนามบิน' : 'Invoice 1 — full airfare + airport tax'}</b><small>{th ? 'กำหนด Deadline เอง และส่งตั๋วหลังตรวจสอบยอดชำระ' : 'Set the deadline and send tickets after payment verification.'}</small></div></div><strong>{formatTHB(deposit, language)}</strong><div className="installment-fields"><label className="field"><span>{th ? 'กำหนดชำระ' : 'Due date'}</span><input type="date" value={form.depositDueDate} onChange={(e) => set('depositDueDate', e.target.value)}/></label><label className="field"><span>{th ? 'สถานะงวด 1' : 'Payment 1 status'}</span><select value={form.depositStatus} onChange={(e) => set('depositStatus', e.target.value as PaymentStageStatus)}>{paymentStatuses.map((x) => <option key={x} value={x}>{paymentStatusLabel(x, th)}</option>)}</select></label><MilestoneField label={th ? 'วันที่ส่ง Invoice 1' : 'Invoice 1 sent'} value={form.invoice1SentAt} onChange={(v) => set('invoice1SentAt', v)} onToday={() => markToday('invoice1SentAt')} th={th}/><MilestoneField label={th ? 'วันที่รับชำระงวด 1' : 'Payment 1 received'} value={form.firstPaymentReceivedAt} onChange={(v) => set('firstPaymentReceivedAt', v)} onToday={() => markToday('firstPaymentReceivedAt')} th={th}/></div><button className="secondary-button" type="button" onClick={() => onIssueInvoice(normalizeBeforeSave(), 'deposit')}><ReceiptText/>{th ? 'เปิด / ออก Invoice 1' : 'Open / issue Invoice 1'}</button></div>
+          {normalFlow?<NormalInvoiceStep invoice={one} kind="deposit" amount={deposit} paid={one?primaryReceived(form,one,payments):0} deadline={form.depositDueDate} onDeadline={v=>set('depositDueDate',v)} onIssue={()=>onIssueInvoice(normalizeBeforeSave(),'deposit')} onOpen={()=>one&&onOpenInvoice(form,one)} onPay={()=>openNormalPayment('deposit')} language={language}/>:<><div className="installment-card first journey-invoice-card"><div className="installment-head"><span>1</span><div><b>{th ? 'Invoice 1 — ค่าตั๋วเครื่องบินทั้งหมด + ภาษีสนามบิน' : 'Invoice 1 — full airfare + airport tax'}</b><small>{th ? 'กำหนด Deadline เอง และส่งตั๋วหลังตรวจสอบยอดชำระ' : 'Set the deadline and send tickets after payment verification.'}</small></div></div><strong>{formatTHB(deposit, language)}</strong><div className="installment-fields"><label className="field"><span>{th ? 'กำหนดชำระ' : 'Due date'}</span><input type="date" value={form.depositDueDate} onChange={(e) => set('depositDueDate', e.target.value)}/></label><label className="field"><span>{th ? 'สถานะงวด 1' : 'Payment 1 status'}</span><select value={form.depositStatus} onChange={(e) => set('depositStatus', e.target.value as PaymentStageStatus)}>{paymentStatuses.map((x) => <option key={x} value={x}>{paymentStatusLabel(x, th)}</option>)}</select></label><MilestoneField label={th ? 'วันที่ส่ง Invoice 1' : 'Invoice 1 sent'} value={form.invoice1SentAt} onChange={(v) => set('invoice1SentAt', v)} onToday={() => markToday('invoice1SentAt')} th={th}/><MilestoneField label={th ? 'วันที่รับชำระงวด 1' : 'Payment 1 received'} value={form.firstPaymentReceivedAt} onChange={(v) => set('firstPaymentReceivedAt', v)} onToday={() => markToday('firstPaymentReceivedAt')} th={th}/></div><button className="secondary-button" type="button" onClick={() => onIssueInvoice(normalizeBeforeSave(), 'deposit')}><ReceiptText/>{th ? 'เปิด / ออก Invoice 1' : 'Open / issue Invoice 1'}</button></div></>}
           {addedInvoice1Documents.length > 0 && <div className="invoice1-added-groups">
             <div className="invoice1-added-groups-head"><div><b>{th ? 'Invoice 1 — ผู้เดินทางเพิ่ม' : 'Invoice 1 — added travellers'}</b><small>{th ? 'ค่าตั๋วและภาษีของผู้เดินทางที่เพิ่มแต่ละชุด จัดอยู่ในงวดที่ 1 ทั้งหมด' : 'Every added group’s airfare and tax remains part of Payment 1.'}</small></div><span>{addedInvoice1Documents.length} {th ? 'รายการ' : 'item(s)'}</span></div>
             {addedInvoice1Documents.map((invoice, index) => { const addition = activeTravelerAdditions(form).find((entry) => entry.invoiceId === invoice.id); const received = invoicePaidAmount(invoice.id, payments); const remaining = Math.max(0, invoice.amount - received); return <article key={invoice.id} className="invoice1-added-row"><div><span>{th ? `ชุดที่ ${index + 1}` : `Batch ${index + 1}`}</span><strong>{addition ? `${addition.passengerCount} ${th ? 'ท่าน' : 'pax'} · PNR ${addition.pnr || '-'}` : invoice.title}</strong><small>{invoice.invoiceNo} · {paymentStatusLabel(effectiveStageStatus(invoice.status, invoice.dueDate), th)}</small></div><div><span>{th ? 'ยอด / รับแล้ว / คงเหลือ' : 'Amount / paid / balance'}</span><strong>{formatTHB(invoice.amount, language)}</strong><small>{formatTHB(received, language)} / {formatTHB(remaining, language)}</small></div><button type="button" className="secondary-button" onClick={() => onOpenInvoice(form, invoice)}><FileText/>{th ? 'เปิด Invoice 1' : 'Open Invoice 1'}</button></article>; })}
@@ -2488,7 +2556,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
         </>}
       </WorkflowSection>
 {(form.paymentPlan || 'installments') !== 'full_payment' && <WorkflowSection number="04I" icon={<ReceiptText/>} title={th ? 'Invoice งวดที่ 2 / ค่าแพ็กเกจ' : 'Invoice 2 / Package balance'} subtitle={th ? 'เรียกเก็บยอดแพ็กเกจส่วนที่เหลือ' : 'Collect remaining package balance'}>
-        {(form.paymentPlan || 'installments') !== 'full_payment' && <><div className="installment-card second journey-invoice-card"><div className="installment-head"><span>2</span><div><b>{th ? 'Invoice 2 — ค่าแพ็กเกจส่วนที่เหลือของผู้เดินทางทั้งหมด' : 'Invoice 2 — remaining package balance for all travellers'}</b><small>{th ? 'รวมแพ็กเกจผู้เดินทางชุดแรกและผู้เดินทางเพิ่ม แล้วหักค่าตั๋วทุก Invoice ที่ชำระแล้ว' : 'Original and added package values, less every paid ticket invoice.'}</small></div></div><strong>{formatTHB(Math.max(0, packageSalesTotal(form) - totalTicketPaymentsReceived(form, invoices, payments)), language)}</strong><div className="installment-fields"><label className="field"><span>{th ? 'กำหนดชำระ' : 'Due date'}</span><input type="date" value={form.balanceDueDate} onChange={(e) => set('balanceDueDate', e.target.value)}/></label><label className="field"><span>{th ? 'สถานะงวด 2' : 'Payment 2 status'}</span><select value={form.balanceStatus} onChange={(e) => set('balanceStatus', e.target.value as PaymentStageStatus)}>{paymentStatuses.map((x) => <option key={x} value={x}>{paymentStatusLabel(x, th)}</option>)}</select></label></div><button className="secondary-button" type="button" disabled={!form.landInvoiceAmountUSD || !canProceedToVisa} onClick={() => onIssueInvoice(normalizeBeforeSave(), 'balance')}><FileText/>{th ? 'เปิด / ออก Invoice 2' : 'Open / issue Invoice 2'}</button>{!canProceedToVisa ? <small className="invoice-requirement-note">{th ? 'รับชำระค่าตั๋วทุกชุดให้ครบก่อนออก Invoice 2' : 'Collect every ticket invoice before issuing Invoice 2.'}</small> : !form.landInvoiceAmountUSD && <small className="invoice-requirement-note">{th ? 'กรอกยอด Land Invoice (USD) ก่อนออก Invoice 2' : 'Enter the land invoice amount in USD before issuing Invoice 2.'}</small>}</div></>}
+        {(form.paymentPlan || 'installments') !== 'full_payment' && <>{normalFlow?<NormalInvoiceStep invoice={two} kind="balance" amount={Math.max(0,packageSalesTotal(form)-totalTicketPaymentsReceived(form,invoices,payments))} paid={two?primaryReceived(form,two,payments):0} deadline={form.balanceDueDate} onDeadline={v=>set('balanceDueDate',v)} onIssue={()=>onIssueInvoice(normalizeBeforeSave(),'balance')} onOpen={()=>two&&onOpenInvoice(form,two)} onPay={()=>openNormalPayment('balance')} blocked={!canProceedToVisa||!form.documentsSentToLandAt||!form.landInvoiceReceivedAt||!(form.landInvoiceAmountUSD>0)} language={language}/>:<><div className="installment-card second journey-invoice-card"><div className="installment-head"><span>2</span><div><b>{th ? 'Invoice 2 — ค่าแพ็กเกจส่วนที่เหลือของผู้เดินทางทั้งหมด' : 'Invoice 2 — remaining package balance for all travellers'}</b><small>{th ? 'รวมแพ็กเกจผู้เดินทางชุดแรกและผู้เดินทางเพิ่ม แล้วหักค่าตั๋วทุก Invoice ที่ชำระแล้ว' : 'Original and added package values, less every paid ticket invoice.'}</small></div></div><strong>{formatTHB(Math.max(0, packageSalesTotal(form) - totalTicketPaymentsReceived(form, invoices, payments)), language)}</strong><div className="installment-fields"><label className="field"><span>{th ? 'กำหนดชำระ' : 'Due date'}</span><input type="date" value={form.balanceDueDate} onChange={(e) => set('balanceDueDate', e.target.value)}/></label><label className="field"><span>{th ? 'สถานะงวด 2' : 'Payment 2 status'}</span><select value={form.balanceStatus} onChange={(e) => set('balanceStatus', e.target.value as PaymentStageStatus)}>{paymentStatuses.map((x) => <option key={x} value={x}>{paymentStatusLabel(x, th)}</option>)}</select></label></div><button className="secondary-button" type="button" disabled={!form.landInvoiceAmountUSD || !canProceedToVisa} onClick={() => onIssueInvoice(normalizeBeforeSave(), 'balance')}><FileText/>{th ? 'เปิด / ออก Invoice 2' : 'Open / issue Invoice 2'}</button>{!canProceedToVisa ? <small className="invoice-requirement-note">{th ? 'รับชำระค่าตั๋วทุกชุดให้ครบก่อนออก Invoice 2' : 'Collect every ticket invoice before issuing Invoice 2.'}</small> : !form.landInvoiceAmountUSD && <small className="invoice-requirement-note">{th ? 'กรอกยอด Land Invoice (USD) ก่อนออก Invoice 2' : 'Enter the land invoice amount in USD before issuing Invoice 2.'}</small>}</div></>}</>}
 
       </WorkflowSection>}
 <WorkflowSection number="05" icon={<WalletCards/>} title={th ? 'การรับชำระเงิน' : 'Payments'} subtitle={th ? 'บันทึกการรับชำระและแนบสลิปแยกตามแต่ละรายการ เพื่อใช้ตรวจสอบย้อนหลัง' : 'Record each payment and attach its slip for future verification.'}>
@@ -2963,6 +3031,7 @@ export function InvoicePreview({ value, settings, language, payments, invoices, 
   const invoicePassengerNames = ticketBatch?.passengerNames || [];
 
   async function updateStatus(next: PaymentStageStatus) {
+    if(normalTwoPaymentFlow(tracking)&&(isDeposit||isBalance)&&next==='paid'&&primaryReceived(tracking,invoice,payments)<invoice.amount-0.01){window.alert('กรุณาบันทึกรับชำระเงินจริงให้ครบก่อนเปลี่ยนสถานะ');return;}
     setStatus(next);
     const now = new Date().toISOString();
     const updatedInvoice = { ...invoice, status: next, paidAt: next === 'paid' ? isoToday() : '', updatedAt: now } as PaymentInvoice;

@@ -82,6 +82,14 @@ export function confirmActualPaymentDestination(destination: ActualPaymentDestin
     return { destination, confirmedAt: new Date().toISOString(), confirmedBy: currentUser.id, ...(account ? { bankName: account.paymentBankName, accountName: account.paymentAccountName, accountLast4: last4 } : {}) };
   }
 
+export function paymentTaxReviewReason(invoice:PaymentInvoice|undefined,destination:ActualPaymentDestination|undefined):string{
+  if(!invoice||invoice.installment!=='balance'||invoice.status==='cancelled')return '';
+  const hasVat=Boolean(invoice.vatEnabled)||Number(invoice.vatAmount||0)>0;
+  if(!hasVat&&(invoice.paymentAccountType==='company'||destination==='company_transfer'))return 'ค่าแพ็กเกจผ่านบัญชีบริษัท แต่ Invoice ไม่ได้ระบุ VAT — ให้ฝ่ายบัญชีตรวจสอบ';
+  if(hasVat&&(invoice.paymentAccountType==='owner'||destination==='owner_transfer'))return 'Invoice มี VAT แต่เกี่ยวข้องกับบัญชีเจ้านาย — ให้ฝ่ายบัญชีตรวจสอบ';
+  if(destination&&destination!=='card_or_other'&&invoice.paymentAccountType&&destination!==(invoice.paymentAccountType==='company'?'company_transfer':'owner_transfer'))return 'บัญชีรับเงินจริงไม่ตรงกับ Invoice — ให้ฝ่ายบัญชีตรวจสอบ';
+  return '';
+}
 export function preparePaymentAcknowledgement(payment:PaymentTransaction,item:CustomerTracking,invoices:PaymentInvoice[],th:boolean,hasUnsavedChanges=false):PaymentAcknowledgement|null{
   if(payment.trackingId!==item.id||payment.type!=='package_balance'||!Number.isFinite(payment.amount)||payment.amount<=0||!payment.paidAt||payment.paidAt.slice(0,10)>isoToday())return null;
   const confirmation=payment.paymentConfirmation;
@@ -90,6 +98,8 @@ export function preparePaymentAcknowledgement(payment:PaymentTransaction,item:Cu
   if(!item.customerName.trim())return null;
   const candidates=invoices.filter(i=>i.trackingId===payment.trackingId&&i.installment==='balance'&&i.status!=='cancelled');
   const invoice=payment.invoiceId?candidates.find(i=>i.id===payment.invoiceId):candidates.length===1?candidates[0]:undefined;
+  const reviewReason=paymentTaxReviewReason(invoice,confirmation.destination);
+  if(reviewReason){window.alert(reviewReason);return null;}
   if(invoice?.vatEnabled||Number(invoice?.vatAmount||0)>0){window.alert(th?'เอกสารนี้มี VAT กรุณาให้ฝ่ายบัญชีตรวจสอบและออกเอกสารรับเงินที่ถูกต้อง':'This invoice includes VAT. Accounting must review and issue the appropriate receipt.');return null;}
   const referenceNotice=invoice?'':(th?'\nไม่พบ Invoice 2 ที่ยืนยันได้ เอกสารจะไม่ระบุเลข Invoice':'\nNo verified Invoice 2 reference will be printed.');
   const draftNotice=hasUnsavedChanges?(th?'\nเอกสารใช้ข้อมูลลูกค้าที่บันทึกในระบบล่าสุด ไม่ใช่ Draft':'\nUses saved customer details, not the unsaved draft.'):'';
@@ -2634,17 +2644,20 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
             const confirmation=payment.paymentConfirmation;
             const verified=Boolean(confirmation?.confirmedAt&&confirmation?.destination);
             const receipt=confirmation?.acknowledgement;
-            const canIssue=verified&&payment.type==='package_balance'&&confirmation?.destination==='owner_transfer'&&payment.amount>0&&!receipt;
+            const eligibleReceipt=verified&&payment.type==='package_balance'&&confirmation?.destination==='owner_transfer'&&payment.amount>0&&!receipt;
             const openTools=paymentTools===payment.id;
             const account=confirmation?.destination==='company_transfer'?(th?'บัญชีบริษัท':'Company account'):confirmation?.destination==='owner_transfer'?(th?'บัญชีเจ้านาย':'Owner account'):confirmation?.destination==='card_or_other'?(th?'บัตร / อื่น ๆ':'Card / other'):(th?'ยังไม่ยืนยัน':'Unverified');
             const candidates=invoices.filter(i=>i.installment===(payment.type==='ticket_deposit'?'deposit':payment.type==='package_balance'?'balance':payment.type==='full_payment'?'full':'supplemental')&&i.status!=='cancelled');
             const inv=payment.invoiceId?invoices.find(i=>i.id===payment.invoiceId):payment.type!=='supplemental'&&candidates.length===1?candidates[0]:undefined;
-            const status=receipt?(th?'ออกใบเสร็จแล้ว':'Receipt issued'):!verified?(th?'รอยืนยันบัญชี':'Verify account'):canIssue?(th?'รอออกใบเสร็จ':'Receipt pending'):(th?'ยืนยันบัญชีแล้ว':'Account verified');
-            return <article key={payment.id} data-payment-id={payment.id} tabIndex={-1} className={'bo-pay-record '+(!verified||canIssue?'bo-pay-attention':'bo-pay-complete')+(payment.id===initialPaymentId?' bo-pay-selected':'')}>
-              <header className="bo-pay-record-head"><div style={{minWidth:0}}><span className={'bo-pay-status '+(!verified||canIssue?'bo-pay-status-wait':'bo-pay-status-ok')}>{!verified||canIssue?<Hourglass size={14}/>:<Check size={14}/>} {status}</span><strong className="bo-pay-type">{paymentTypeLabel(payment.type,th)}</strong><small className="bo-pay-date">{inv?.invoiceNo|| (th?'ไม่พบเลข Invoice':'No invoice reference')} · {payment.paidAt?formatDate(payment.paidAt,language):'—'}</small></div><strong className={payment.type==='refund'?'bo-pay-negative bo-pay-amount':'bo-pay-amount'}>{payment.type==='refund'?'-':''}{formatTHB(Math.abs(payment.amount),language)}</strong></header>
+            const taxReview=payment.type==='package_balance'?paymentTaxReviewReason(inv,verified?confirmation?.destination:undefined):'';
+            const canIssue=eligibleReceipt&&!taxReview&&!inv?.vatEnabled&&!(Number(inv?.vatAmount||0)>0);
+            const status=taxReview?'รอตรวจสอบ VAT / บัญชี':receipt?(th?'ออกใบเสร็จแล้ว':'Receipt issued'):!verified?(th?'รอยืนยันบัญชี':'Verify account'):canIssue?(th?'รอออกใบเสร็จ':'Receipt pending'):(th?'ยืนยันบัญชีแล้ว':'Account verified');
+            return <article key={payment.id} data-payment-id={payment.id} tabIndex={-1} className={'bo-pay-record '+(!verified||canIssue||taxReview?'bo-pay-attention':'bo-pay-complete')+(payment.id===initialPaymentId?' bo-pay-selected':'')}>
+              <header className="bo-pay-record-head"><div style={{minWidth:0}}><span className={'bo-pay-status '+(!verified||canIssue||taxReview?'bo-pay-status-wait':'bo-pay-status-ok')}>{!verified||canIssue||taxReview?<Hourglass size={14}/>:<Check size={14}/>} {status}</span><strong className="bo-pay-type">{paymentTypeLabel(payment.type,th)}</strong><small className="bo-pay-date">{inv?.invoiceNo|| (th?'ไม่พบเลข Invoice':'No invoice reference')} · {payment.paidAt?formatDate(payment.paidAt,language):'—'}</small></div><strong className={payment.type==='refund'?'bo-pay-negative bo-pay-amount':'bo-pay-amount'}>{payment.type==='refund'?'-':''}{formatTHB(Math.abs(payment.amount),language)}</strong></header>
               <div className="bo-pay-record-meta"><span><small>{payment.type==='refund'?(th?'บัญชีจ่ายคืนจริง':'Refund account'):(th?'บัญชีรับเงินจริง':'Actual account')}</small><b className={'bo-pay-account '+(confirmation?.destination==='company_transfer'?'bo-pay-company':confirmation?.destination==='owner_transfer'?'bo-pay-owner':'')}>{account}</b></span><span><small>{th?'หลักฐานการชำระ':'Payment evidence'}</small>{payment.slipPath?(th?'มีสลิปแล้ว':'Slip attached'):(th?'ยังไม่มีสลิป':'No slip')}</span>{(payment.reference||payment.note)&&<span><small>{th?'อ้างอิง / หมายเหตุ':'Reference / note'}</small>{payment.reference||payment.note}</span>}</div>
+              {taxReview&&<div role="status" style={{background:'#fff4e5',color:'#875613',border:'1px solid #ead1a5',borderRadius:8,padding:10,fontSize:12,marginTop:10}}>{taxReview} · ไม่เปลี่ยนยอดเอกสารหรือยอดรับเงินจริงโดยอัตโนมัติ</div>}
               <div className="bo-pay-action-bar">
-                {!verified?<button type="button" className="bo-pay-primary" disabled={Boolean(paymentBusy)} onClick={()=>{setPaymentTools(payment.id);setAccountDraft('')}}><ShieldCheck size={16}/>{th?'ยืนยันบัญชีรับเงิน':'Verify account'}</button>:canIssue?<button type="button" className="bo-pay-primary" disabled={Boolean(paymentBusy)} onClick={()=>void issueAcknowledgement(payment)}><FileCheck2 size={16}/>{th?'ออกใบเสร็จรับเงิน':'Issue receipt'}</button>:receipt?<button type="button" className="bo-pay-document" onClick={()=>setAckPreview(receipt)}><FileText size={16}/>{th?'เปิดใบเสร็จ PDF':'Open receipt PDF'}</button>:<span className="bo-pay-finished"><Check size={16}/>{confirmation?.destination==='company_transfer'?(th?'ฝ่ายบัญชีออกใบเสร็จ':'Accounting issues receipt'):(th?'ตรวจบัญชีแล้ว':'Account verified')}</span>}
+                {!verified?<button type="button" className="bo-pay-primary" disabled={Boolean(paymentBusy)} onClick={()=>{setPaymentTools(payment.id);setAccountDraft('')}}><ShieldCheck size={16}/>{th?'ยืนยันบัญชีรับเงิน':'Verify account'}</button>:canIssue?<button type="button" className="bo-pay-primary" disabled={Boolean(paymentBusy)} onClick={()=>void issueAcknowledgement(payment)}><FileCheck2 size={16}/>{th?'ออกใบเสร็จรับเงิน':'Issue receipt'}</button>:receipt?<button type="button" className="bo-pay-document" onClick={()=>setAckPreview(receipt)}><FileText size={16}/>{th?'เปิดใบเสร็จ PDF':'Open receipt PDF'}</button>:taxReview?<span style={{color:'#875613',fontSize:13}}>ส่งฝ่ายบัญชีตรวจสอบ</span>:<span className="bo-pay-finished"><Check size={16}/>{confirmation?.destination==='company_transfer'?(th?'ฝ่ายบัญชีออกใบเสร็จ':'Accounting issues receipt'):(th?'ตรวจบัญชีแล้ว':'Account verified')}</span>}
                 {payment.slipPath&&<button type="button" className="bo-pay-secondary" disabled={Boolean(paymentBusy)} onClick={()=>void viewPaymentSlip(payment).catch(()=>window.alert(th?'เปิดสลิปไม่สำเร็จ':'Unable to open slip'))}><ExternalLink size={16}/>{th?'ดูสลิป':'View slip'}</button>}
                 <button type="button" className="bo-pay-secondary" aria-expanded={openTools} onClick={()=>{setPaymentTools(openTools?null:payment.id);setAccountDraft(confirmation?.destination||'')}}><Settings2 size={16}/>{th?'จัดการรายการ':'Manage'}<ChevronDown size={14}/></button>
               </div>

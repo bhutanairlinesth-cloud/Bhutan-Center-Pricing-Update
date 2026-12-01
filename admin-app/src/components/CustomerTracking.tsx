@@ -1351,7 +1351,7 @@ export function CustomerTrackingWorkspace(props: Props) {
     </Modal>
 
     <TrackingEditor open={Boolean(editing)} item={editing} isNewRecord={editingIsNew} settings={props.settings} packages={props.packages} users={props.users} currentUser={props.currentUser}
-      payments={editing ? paymentsFor(editing.id, props.payments) : []} invoices={editing ? supplementalInvoicesFor(editing.id, props.invoices) : []}
+      payments={editing ? paymentsFor(editing.id, props.payments) : []} invoices={editing ? supplementalInvoicesFor(editing.id, props.invoices) : []} acknowledgementInvoices={editing ? props.invoices.filter((invoice) => invoice.trackingId === editing.id && invoice.installment === 'balance') : []}
       onClose={() => { setEditing(null); setEditingIsNew(false); }} onSave={async (item) => { await props.onSaveTracking(item); setEditingIsNew(false); setEditing(item); }}
       onSavePayment={props.onSavePayment} onDeletePayment={props.onDeletePayment} onSaveInvoice={props.onSaveInvoice} onIssueInvoice={issueInvoice}
       onCreateSupplementalInvoice={createSupplementalInvoice} onCreateTravelerAddition={createTravelerAdditionInvoice} onOpenInvoice={openExistingInvoice} onDeleteSupplementalInvoice={deleteSupplementalInvoice}
@@ -1380,8 +1380,8 @@ function paymentTypeLabel(type: PaymentTransactionType, th: boolean) {
   return labels[type];
 }
 
-function TrackingEditor({ open, item, isNewRecord, settings, packages, users, currentUser, payments, invoices, onClose, onSave, onSavePayment, onDeletePayment, onSaveInvoice, onIssueInvoice, onCreateSupplementalInvoice, onCreateTravelerAddition, onOpenInvoice, onDeleteSupplementalInvoice, onUploadPaymentSlip, onGetPaymentSlipUrl, onDeletePaymentSlip }: {
-  open: boolean; item: CustomerTracking | null; isNewRecord: boolean; settings: GlobalSettings; packages: TourPackage[]; users: User[]; currentUser: User; payments: PaymentTransaction[]; invoices: PaymentInvoice[];
+function TrackingEditor({ open, item, isNewRecord, settings, packages, users, currentUser, payments, invoices, acknowledgementInvoices, onClose, onSave, onSavePayment, onDeletePayment, onSaveInvoice, onIssueInvoice, onCreateSupplementalInvoice, onCreateTravelerAddition, onOpenInvoice, onDeleteSupplementalInvoice, onUploadPaymentSlip, onGetPaymentSlipUrl, onDeletePaymentSlip }: {
+  open: boolean; item: CustomerTracking | null; isNewRecord: boolean; settings: GlobalSettings; packages: TourPackage[]; users: User[]; currentUser: User; payments: PaymentTransaction[]; invoices: PaymentInvoice[]; acknowledgementInvoices: PaymentInvoice[];
   onClose: () => void; onSave: (item: CustomerTracking) => Promise<void>; onSavePayment: (item: PaymentTransaction) => Promise<void>; onDeletePayment: (id: string) => Promise<void>; onSaveInvoice: (item: PaymentInvoice) => Promise<void>;
   onIssueInvoice: (tracking: CustomerTracking, installment: InvoiceInstallment) => Promise<void>;
   onCreateSupplementalInvoice: (tracking: CustomerTracking, draft: { title: string; dueDate: string; note: string; lineItems: SupplementalInvoiceLine[] }) => Promise<void>;
@@ -1844,7 +1844,7 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
     finally { setPaymentBusy(''); }
   }
   function balanceInvoiceForAcknowledgement(payment: PaymentTransaction) {
-    const candidates = invoices.filter((inv) => inv.trackingId === payment.trackingId && inv.installment === 'balance' && inv.status !== 'cancelled');
+    const candidates = acknowledgementInvoices.filter((inv) => inv.trackingId === payment.trackingId && inv.installment === 'balance' && inv.status !== 'cancelled');
     return payment.invoiceId ? candidates.find((inv) => inv.id === payment.invoiceId) : candidates.length === 1 ? candidates[0] : undefined;
   }
   async function issueAcknowledgement(payment: PaymentTransaction) {
@@ -1853,13 +1853,13 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
     if (!confirmation || confirmation.destination !== 'owner_transfer' || !confirmation.confirmedAt || !confirmation.bankName || !confirmation.accountName || !confirmation.accountLast4) return;
     if (confirmation.acknowledgement) { setAckPreview(confirmation.acknowledgement); return; }
     const invoice = balanceInvoiceForAcknowledgement(payment);
-    if (!invoice) { window.alert(th ? 'ไม่พบ Invoice 2 ที่ตรงกับรายการรับชำระ กรุณาตรวจสอบก่อนออกเอกสาร' : 'No matching Invoice 2. Verify the payment before issuing.'); return; }
     if (!item || item.id !== payment.trackingId || !item.customerName.trim()) return;
-    if (hasUnsavedChanges) { window.alert(th ? 'กรุณาบันทึกข้อมูลลูกค้าก่อนออกเอกสาร' : 'Save customer details before issuing.'); return; }
-    if (!window.confirm(th ? 'ยืนยันออกเอกสารสำหรับยอดรับจริง ' + formatTHB(payment.amount, language) + ' เท่านั้น?' : 'Issue acknowledgement for this actual payment of ' + formatTHB(payment.amount, language) + '?')) return;
+    const referenceNotice = invoice ? '' : (th ? '\nไม่พบ Invoice 2 ที่ยืนยันได้ เอกสารจะไม่ระบุเลข Invoice' : '\nNo verified Invoice 2 reference will be printed.');
+    const draftNotice = hasUnsavedChanges ? (th ? '\nเอกสารใช้ข้อมูลลูกค้าที่บันทึกในระบบล่าสุด ไม่ใช่ Draft' : '\nUses saved customer details, not the unsaved draft.') : '';
+    if (!window.confirm((th ? 'ยืนยันออกเอกสารสำหรับยอดรับจริง ' + formatTHB(payment.amount, language) + ' เท่านั้น?' : 'Issue acknowledgement for this actual payment of ' + formatTHB(payment.amount, language) + '?') + referenceNotice + draftNotice)) return;
     const acknowledgement: PaymentAcknowledgement = {
       number: 'PA-' + payment.paidAt.slice(0,4) + '-' + payment.id.replace(/^pay_/, '').toUpperCase(),
-      issuedAt: isoToday(), customerName: item.customerName, invoiceNo: invoice.invoiceNo, packageName: item.packageName || '', travelDate: item.travelStartDate || '',
+      issuedAt: isoToday(), customerName: item.customerName, invoiceNo: invoice?.invoiceNo || '', packageName: item.packageName || '', travelDate: item.travelStartDate || '',
       paidAt: payment.paidAt, amount: payment.amount, reference: payment.reference || '',
       bankName: confirmation.bankName, accountName: confirmation.accountName, accountLast4: confirmation.accountLast4,
     };
@@ -2421,12 +2421,12 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
           <button className="primary-button payment-add-button" type="button" disabled={paymentDraft.amount <= 0 || Boolean(paymentBusy)} onClick={addPayment}>{paymentBusy ? <LoaderCircle className="spin"/> : <Plus/>}{th ? 'บันทึกรับชำระ' : 'Record payment'}</button>
         </div>
 
-        <div className="payment-ledger">
+        <div className="payment-ledger payment-ledger-acknowledgements">
           <div className="payment-ledger-head payment-ledger-head-with-slip"><span>{th ? 'วันที่' : 'Date'}</span><span>{th ? 'รายการ' : 'Type'}</span><span>{th ? 'อ้างอิง' : 'Reference'}</span><span>{th ? 'จำนวนเงิน' : 'Amount'}</span><span>{th ? 'สลิป' : 'Slip'}</span><span/></div>
-          {payments.length ? payments.map((payment) => <div className="payment-ledger-row payment-ledger-row-with-slip" key={payment.id}>
-            <span>{payment.paidAt ? formatDate(payment.paidAt, language) : '-'}</span>
-            <span>{paymentTypeLabel(payment.type, th)}{payment.invoiceId ? <small className="payment-linked-invoice">{invoices.find((x) => x.id === payment.invoiceId)?.invoiceNo || ''}</small> : null}</span>
-            <span>{payment.reference || payment.note || '-'}{payment.type === 'package_balance' && <small className="payment-linked-invoice">{payment.paymentConfirmation?.destination === 'owner_transfer' ? (th ? 'บัญชีเจ้านาย' : 'Owner transfer') : payment.paymentConfirmation?.destination === 'company_transfer' ? (th ? 'บัญชีบริษัท' : 'Company transfer') : payment.paymentConfirmation?.destination === 'card_or_other' ? (th ? 'บัตร / วิธีอื่น' : 'Card / other') : (th ? 'ยังไม่ยืนยันบัญชี' : 'Unverified account')}</small>}</span>
+          {payments.length ? payments.map((payment) => <div className={`payment-ledger-row payment-ledger-row-with-slip${payment.type === 'package_balance' ? ' payment-ledger-balance-row' : ''}`} key={payment.id}>
+            <span className="payment-ledger-date">{payment.paidAt ? formatDate(payment.paidAt, language) : '-'}</span>
+            <span className="payment-ledger-kind">{paymentTypeLabel(payment.type, th)}{payment.invoiceId ? <small className="payment-linked-invoice">{invoices.find((x) => x.id === payment.invoiceId)?.invoiceNo || ''}</small> : null}</span>
+            <span className="payment-ledger-reference">{payment.reference || payment.note || '-'}{payment.type === 'package_balance' && <small className="payment-linked-invoice">{payment.paymentConfirmation?.destination === 'owner_transfer' ? (th ? 'บัญชีเจ้านาย' : 'Owner transfer') : payment.paymentConfirmation?.destination === 'company_transfer' ? (th ? 'บัญชีบริษัท' : 'Company transfer') : payment.paymentConfirmation?.destination === 'card_or_other' ? (th ? 'บัตร / วิธีอื่น' : 'Card / other') : (th ? 'ยังไม่ยืนยันบัญชี' : 'Unverified account')}</small>}</span>
             <strong className={payment.type === 'refund' ? 'negative' : ''}>{payment.type === 'refund' ? '-' : ''}{formatTHB(Math.abs(payment.amount), language)}</strong>
             <div className="payment-slip-actions">
               {payment.slipPath ? <button type="button" className="slip-view-button" disabled={paymentBusy === payment.id} onClick={() => viewPaymentSlip(payment)}>{paymentBusy === payment.id ? <LoaderCircle className="spin"/> : <ExternalLink/>}<span>{th ? 'ดูสลิป' : 'View'}</span></button> : <span className="no-slip">{th ? 'ยังไม่มีสลิป' : 'No slip'}</span>}
@@ -2434,8 +2434,9 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
               {payment.slipFileName && <small title={payment.slipFileName}>{payment.slipFileName}</small>}
             </div>
             <div className="payment-ack-actions">
+              {payment.type === 'package_balance' && <span className="payment-ack-action-label">{th ? 'เอกสารยืนยันการรับเงิน' : 'Payment acknowledgement'}</span>}
               {payment.type === 'package_balance' && !payment.paymentConfirmation?.acknowledgement && <select aria-label={th ? 'ยืนยันบัญชีที่รับเงินจริง' : 'Verify receiving account'} disabled={Boolean(paymentBusy)} value={payment.paymentConfirmation?.destination || ''} onChange={(e) => { if (e.target.value) void confirmExistingDestination(payment, e.target.value as ActualPaymentDestination); }}><option value="" disabled>{th ? 'ยืนยันบัญชี' : 'Verify account'}</option><option value="owner_transfer">{th ? 'เจ้านาย' : 'Owner transfer'}</option><option value="company_transfer">{th ? 'บริษัท' : 'Company transfer'}</option><option value="card_or_other">{th ? 'บัตร / อื่น ๆ' : 'Card / other'}</option></select>}
-              {payment.type === 'package_balance' && payment.paymentConfirmation?.destination === 'owner_transfer' && payment.amount > 0 && payment.paidAt && <button type="button" className="slip-view-button" disabled={Boolean(paymentBusy)} onClick={() => void issueAcknowledgement(payment)}><FileCheck2/><span>{payment.paymentConfirmation?.acknowledgement ? (th ? 'ดูเอกสาร PDF' : 'View PDF') : (th ? 'ออกเอกสารรับเงิน' : 'Issue acknowledgement')}</span></button>}
+              {payment.type === 'package_balance' && payment.paymentConfirmation?.destination === 'owner_transfer' && payment.amount > 0 && payment.paidAt && <button type="button" className="slip-view-button payment-ack-issue" disabled={Boolean(paymentBusy)} onClick={() => void issueAcknowledgement(payment)}><FileCheck2/><span>{payment.paymentConfirmation?.acknowledgement ? (th ? 'ดูเอกสาร PDF' : 'View PDF') : (th ? 'ออกเอกสารรับเงิน' : 'Issue acknowledgement')}</span></button>}
               <button type="button" className="danger" disabled={Boolean(paymentBusy) || Boolean(payment.paymentConfirmation?.acknowledgement)} title={payment.paymentConfirmation?.acknowledgement ? (th ? 'ออกเอกสารแล้ว ไม่สามารถลบจากหน้านี้' : 'Issued document: deletion disabled here') : undefined} onClick={() => window.confirm(th ? 'ลบรายการรับชำระนี้และไฟล์สลิป?' : 'Delete this payment and its slip?') && onDeletePayment(payment.id)}><Trash2/></button>
             </div>
           </div>) : <div className="payment-ledger-empty">{th ? 'ยังไม่มีประวัติรับชำระ' : 'No payment transactions yet'}</div>}
@@ -2446,7 +2447,7 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
           <article id="payment-ack-print-area" className="payment-ack-sheet">
             <header><div className="payment-ack-brand">BHUTAN CENTER</div><div><span>PAYMENT ACKNOWLEDGEMENT</span><h2>{th ? 'เอกสารยืนยันการรับชำระเงิน' : 'Payment confirmation'}</h2></div></header>
             <div className="payment-ack-meta"><div><small>{th ? 'เลขที่เอกสาร' : 'Reference'}</small><b>{ackPreview.number}</b></div><div><small>{th ? 'วันที่ออกเอกสาร' : 'Issue date'}</small><b>{formatDate(ackPreview.issuedAt, language)}</b></div></div>
-            <div className="payment-ack-meta"><div><small>{th ? 'ได้รับชำระเงินจาก' : 'Received from'}</small><b>{ackPreview.customerName}</b></div><div><small>Invoice 2</small><b>{ackPreview.invoiceNo}</b></div></div>
+            <div className="payment-ack-meta"><div><small>{th ? 'ได้รับชำระเงินจาก' : 'Received from'}</small><b>{ackPreview.customerName}</b></div><div><small>{th ? 'อ้างอิง Invoice 2 (ถ้ามี)' : 'Invoice 2 reference (if available)'}</small><b>{ackPreview.invoiceNo || '—'}</b></div></div>
             <p>{ackPreview.packageName}{ackPreview.travelDate ? ' · ' + formatDate(ackPreview.travelDate, language) : ''}</p>
             <div className="payment-ack-amount"><small>{th ? 'ชำระค่าแพ็กเกจท่องเที่ยวส่วนที่เหลือ งวดที่ 2 (เฉพาะยอดโอนรายการนี้)' : 'Tour package balance — Payment 2 (this transfer only)'}</small><strong>{formatTHB(ackPreview.amount, language)}</strong></div>
             <div className="payment-ack-meta"><div><small>{th ? 'วันที่ได้รับเงินจริง' : 'Date received'}</small><b>{formatDate(ackPreview.paidAt, language)}</b></div><div><small>{th ? 'วิธีชำระ' : 'Payment method'}</small><b>{th ? 'โอนเงินผ่านธนาคาร' : 'Bank transfer'}</b></div></div>

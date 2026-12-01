@@ -706,7 +706,7 @@ function paymentSummary(item: CustomerTracking, payments: PaymentTransaction[], 
   return 'pending';
 }
 
-function getJourneyStage(item: CustomerTracking): JourneyStage {
+export function getJourneyStage(item: CustomerTracking): JourneyStage {
   if (item.status === 'lost') return 'cancelled';
   if (item.closedAt) return 'closed';
   if (item.feedbackReceivedAt) return 'feedback_received';
@@ -717,14 +717,14 @@ function getJourneyStage(item: CustomerTracking): JourneyStage {
   if (item.readyToTravelAt) return 'ready_to_travel';
   if (item.itinerarySentAt) return 'itinerary_sent';
   if (item.landPaidAt) return 'land_paid';
-  if (item.fullPaymentReceivedAt || item.balanceStatus === 'paid') return 'land_payment_pending';
+  if ((item.fullPaymentReceivedAt || item.balanceStatus === 'paid') && (item.paymentPlan !== 'full_payment' || Boolean(item.visaSentAt))) return 'land_payment_pending';
   if (item.visaSentAt) return 'visa_sent';
   if (item.visaReceivedAt) return 'visa_received';
   if (item.invoice2PreparedAt || item.balanceStatus === 'invoiced') return 'invoice_2_ready';
   if (item.landInvoiceReceivedAt || item.landInvoiceAmountUSD > 0) return 'land_invoice_received';
   if (item.documentsSentToLandAt) return 'documents_sent_to_land';
   if (item.ticketSentAt) return 'ticket_sent';
-  if (item.firstPaymentReceivedAt || item.depositStatus === 'paid') return 'first_payment_received';
+  if (item.firstPaymentReceivedAt || item.depositStatus === 'paid' || (item.paymentPlan === 'full_payment' && Boolean(item.fullPaymentReceivedAt))) return 'first_payment_received';
   if (item.invoice1SentAt || item.depositStatus === 'invoiced') return 'invoice_1_sent';
   if (item.flightReservedAt || item.flightPnr) return 'flight_reserved';
   if (item.bookingConfirmedAt) return 'booking_confirmed';
@@ -739,7 +739,7 @@ const stageGroup: Record<JourneyStage, 'sales' | 'booking' | 'visa' | 'travel' |
   traveling: 'travel', returned: 'after', feedback_requested: 'after', feedback_received: 'after', closed: 'after', cancelled: 'after',
 };
 
-function stageLabel(stage: JourneyStage, th: boolean) {
+export function stageLabel(stage: JourneyStage, th: boolean) {
   const labels: Record<JourneyStage, [string, string]> = {
     lead: ['ลูกค้าใหม่ / รอเสนอราคา', 'New lead / quotation'], quotation_sent: ['ส่งราคาแล้ว', 'Quotation sent'],
     booking_confirmed: ['ยืนยันจอง / รอเอกสาร', 'Booking confirmed / documents'], flight_reserved: ['จองตั๋วแล้ว / มี PNR', 'Flight reserved / PNR'],
@@ -761,7 +761,7 @@ function groupLabel(group: 'all' | 'sales' | 'booking' | 'visa' | 'travel' | 'af
     : { all: 'All', sales: 'Quotation', booking: 'Flight / Payment 1', visa: 'Visa / Payment 2', travel: 'Travel ready', after: 'Post-trip' };
   return labels[group];
 }
-function nextRecommendedAction(item: CustomerTracking, th: boolean) {
+export function nextRecommendedAction(item: CustomerTracking, th: boolean) {
   const stage = getJourneyStage(item);
   const map: Record<JourneyStage, [string, string]> = {
     lead: ['แจ้งราคาแพ็กเกจให้ลูกค้า', 'Send package quotation'], quotation_sent: ['ติดตามการยืนยันวันเดินทางและแพ็กเกจ', 'Follow up booking confirmation'],
@@ -778,66 +778,7 @@ function nextRecommendedAction(item: CustomerTracking, th: boolean) {
   return map[stage][th ? 0 : 1];
 }
 
-export function CustomerTrackingWorkspace(props: Props) {
-  const { language } = useI18n();
-  const th = language === 'th';
-  const [editing, setEditing] = useState<CustomerTracking | null>(() => props.initialInvoiceId ? null : props.trackings.find(t => t.id === props.initialTrackingId) || null);
-  const [editingIsNew, setEditingIsNew] = useState(false);
-  const [invoicePreview, setInvoicePreview] = useState<{ tracking: CustomerTracking; invoice: PaymentInvoice } | null>(() => { const invoice = props.invoices.find(i => i.id === props.initialInvoiceId); const tracking = invoice && props.trackings.find(t => t.id === invoice.trackingId); return invoice && tracking ? { invoice, tracking } : null; });
-  const [search, setSearch] = useState('');
-  const [groupFilter, setGroupFilter] = useState<'all' | 'sales' | 'booking' | 'visa' | 'travel' | 'after'>('all');
-  const [paymentFilter, setPaymentFilter] = useState<'all' | ReturnType<typeof paymentSummary>>('all');
-  const [quotationArchiveOpen, setQuotationArchiveOpen] = useState(false);
-  const [quotationSearch, setQuotationSearch] = useState('');
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const today = isoToday();
-    const todayTs = new Date(`${today}T00:00:00`).getTime();
-
-    const rows = props.trackings.filter((item) => {
-      const stage = getJourneyStage(item);
-      const matchSearch = !q || [item.opportunityName, item.customerName, item.phone, item.email, item.packageName, item.airline, item.flightPnr, item.landSupplier, item.landInvoiceNo, item.landTransferReference, ...(item.travelerAdditions || []).flatMap((entry) => [entry.pnr, entry.passengerNames, entry.airline])]
-        .join(' ').toLowerCase().includes(q);
-      const matchGroup = groupFilter === 'all' || stageGroup[stage] === groupFilter;
-      const matchPayment = paymentFilter === 'all' || paymentSummary(item, props.payments, props.invoices) === paymentFilter;
-      return matchSearch && matchGroup && matchPayment;
-    });
-
-    // Priority for the working list:
-    // 1) active trips that are coming up, nearest departure first
-    // 2) active trips whose departure date has already passed, most recent first
-    // 3) active records without a travel date
-    // 4) closed/cancelled records, kept at the bottom
-    return [...rows].sort((a, b) => {
-      const priority = (item: CustomerTracking) => {
-        const stage = getJourneyStage(item);
-        const isClosed = stage === 'closed' || stage === 'cancelled';
-        const travelTs = item.travelStartDate ? new Date(`${item.travelStartDate}T00:00:00`).getTime() : Number.NaN;
-        const hasTravelDate = Number.isFinite(travelTs);
-
-        if (isClosed) return { bucket: 3, order: hasTravelDate ? -travelTs : 0 };
-        if (hasTravelDate && travelTs >= todayTs) return { bucket: 0, order: travelTs };
-        if (hasTravelDate) return { bucket: 1, order: -travelTs };
-        return { bucket: 2, order: -(new Date(item.createdAt || item.updatedAt || 0).getTime() || 0) };
-      };
-
-      const ap = priority(a);
-      const bp = priority(b);
-      if (ap.bucket !== bp.bucket) return ap.bucket - bp.bucket;
-      if (ap.order !== bp.order) return ap.order - bp.order;
-      return (a.customerName || a.opportunityName || '').localeCompare(b.customerName || b.opportunityName || '', language === 'th' ? 'th' : 'en');
-    });
-  }, [props.trackings, props.payments, search, groupFilter, paymentFilter, language]);
-
-  const totals = useMemo(() => ({
-    all: props.trackings.length,
-    action: props.trackings.filter((x) => !['closed', 'cancelled'].includes(getJourneyStage(x))).length,
-    due: props.trackings.filter((x) => x.nextActionDueDate && x.nextActionDueDate <= isoToday() && !['closed', 'cancelled'].includes(getJourneyStage(x))).length,
-    ready: props.trackings.filter((x) => ['ready_to_travel', 'traveling'].includes(getJourneyStage(x))).length,
-  }), [props.trackings]);
-
-  function newTracking(): CustomerTracking {
+export function createBookingDraft(props: {settings:GlobalSettings; packages:TourPackage[]; currentUser:User}): CustomerTracking {
     const first = props.packages[0];
     const now = new Date().toISOString();
     return {
@@ -860,8 +801,8 @@ export function CustomerTrackingWorkspace(props: Props) {
     };
   }
 
-  function trackingFromQuotation(quotation: QuotationRecord): CustomerTracking {
-    const base = newTracking();
+export function bookingFromQuotation(quotation:QuotationRecord, props:{settings:GlobalSettings; packages:TourPackage[]; currentUser:User}, th=true): CustomerTracking {
+    const base = createBookingDraft(props);
     const result = quotation.pricingResult;
     const now = new Date().toISOString();
     const travelStartDate = quotation.travelDate || result.travelDate || '';
@@ -922,6 +863,68 @@ export function CustomerTrackingWorkspace(props: Props) {
       updatedAt: now,
     };
   }
+
+export function CustomerTrackingWorkspace(props: Props) {
+  const { language } = useI18n();
+  const th = language === 'th';
+  const [editing, setEditing] = useState<CustomerTracking | null>(() => props.initialInvoiceId ? null : props.trackings.find(t => t.id === props.initialTrackingId) || null);
+  const [editingIsNew, setEditingIsNew] = useState(false);
+  const [invoicePreview, setInvoicePreview] = useState<{ tracking: CustomerTracking; invoice: PaymentInvoice } | null>(() => { const invoice = props.invoices.find(i => i.id === props.initialInvoiceId); const tracking = invoice && props.trackings.find(t => t.id === invoice.trackingId); return invoice && tracking ? { invoice, tracking } : null; });
+  const [search, setSearch] = useState('');
+  const [groupFilter, setGroupFilter] = useState<'all' | 'sales' | 'booking' | 'visa' | 'travel' | 'after'>('all');
+  const [paymentFilter, setPaymentFilter] = useState<'all' | ReturnType<typeof paymentSummary>>('all');
+  const [quotationArchiveOpen, setQuotationArchiveOpen] = useState(false);
+  const [quotationSearch, setQuotationSearch] = useState('');
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const today = isoToday();
+    const todayTs = new Date(`${today}T00:00:00`).getTime();
+
+    const rows = props.trackings.filter((item) => {
+      const stage = getJourneyStage(item);
+      const matchSearch = !q || [item.opportunityName, item.customerName, item.phone, item.email, item.packageName, item.airline, item.flightPnr, item.landSupplier, item.landInvoiceNo, item.landTransferReference, ...(item.travelerAdditions || []).flatMap((entry) => [entry.pnr, entry.passengerNames, entry.airline])]
+        .join(' ').toLowerCase().includes(q);
+      const matchGroup = groupFilter === 'all' || stageGroup[stage] === groupFilter;
+      const matchPayment = paymentFilter === 'all' || paymentSummary(item, props.payments, props.invoices) === paymentFilter;
+      return matchSearch && matchGroup && matchPayment;
+    });
+
+    // Priority for the working list:
+    // 1) active trips that are coming up, nearest departure first
+    // 2) active trips whose departure date has already passed, most recent first
+    // 3) active records without a travel date
+    // 4) closed/cancelled records, kept at the bottom
+    return [...rows].sort((a, b) => {
+      const priority = (item: CustomerTracking) => {
+        const stage = getJourneyStage(item);
+        const isClosed = stage === 'closed' || stage === 'cancelled';
+        const travelTs = item.travelStartDate ? new Date(`${item.travelStartDate}T00:00:00`).getTime() : Number.NaN;
+        const hasTravelDate = Number.isFinite(travelTs);
+
+        if (isClosed) return { bucket: 3, order: hasTravelDate ? -travelTs : 0 };
+        if (hasTravelDate && travelTs >= todayTs) return { bucket: 0, order: travelTs };
+        if (hasTravelDate) return { bucket: 1, order: -travelTs };
+        return { bucket: 2, order: -(new Date(item.createdAt || item.updatedAt || 0).getTime() || 0) };
+      };
+
+      const ap = priority(a);
+      const bp = priority(b);
+      if (ap.bucket !== bp.bucket) return ap.bucket - bp.bucket;
+      if (ap.order !== bp.order) return ap.order - bp.order;
+      return (a.customerName || a.opportunityName || '').localeCompare(b.customerName || b.opportunityName || '', language === 'th' ? 'th' : 'en');
+    });
+  }, [props.trackings, props.payments, search, groupFilter, paymentFilter, language]);
+
+  const totals = useMemo(() => ({
+    all: props.trackings.length,
+    action: props.trackings.filter((x) => !['closed', 'cancelled'].includes(getJourneyStage(x))).length,
+    due: props.trackings.filter((x) => x.nextActionDueDate && x.nextActionDueDate <= isoToday() && !['closed', 'cancelled'].includes(getJourneyStage(x))).length,
+    ready: props.trackings.filter((x) => ['ready_to_travel', 'traveling'].includes(getJourneyStage(x))).length,
+  }), [props.trackings]);
+
+  const newTracking=()=>createBookingDraft(props);
+  const trackingFromQuotation=(quotation:QuotationRecord)=>bookingFromQuotation(quotation,props,th);
 
   async function confirmQuotationAndStartJourney(quotation: QuotationRecord) {
     if (quotation.convertedTrackingId) {
@@ -1380,7 +1383,7 @@ export function CustomerTrackingWorkspace(props: Props) {
     </Modal>
 
     <TrackingEditor initialPaymentTab={props.initialPaymentTab} open={Boolean(editing)} item={editing} isNewRecord={editingIsNew} settings={props.settings} packages={props.packages} users={props.users} currentUser={props.currentUser}
-      payments={editing ? paymentsFor(editing.id, props.payments) : []} invoices={editing ? supplementalInvoicesFor(editing.id, props.invoices) : []} acknowledgementInvoices={editing ? props.invoices.filter((invoice) => invoice.trackingId === editing.id && invoice.installment === 'balance') : []}
+      payments={editing ? paymentsFor(editing.id, props.payments) : []} invoices={editing ? props.invoices.filter(invoice=>invoice.trackingId===editing.id) : []} acknowledgementInvoices={editing ? props.invoices.filter((invoice) => invoice.trackingId === editing.id && invoice.installment === 'balance') : []}
       allInvoices={editing ? props.invoices.filter(i=>i.trackingId===editing.id) : []} onClose={() => { setEditing(null); setEditingIsNew(false); props.onBookingBack?.(); }} onSave={async (item) => { await props.onSaveTracking(item); setEditingIsNew(false); setEditing(item); }}
       onSavePayment={props.onSavePayment} onDeletePayment={props.onDeletePayment} onSaveInvoice={props.onSaveInvoice} onIssueInvoice={issueInvoice}
       onCreateSupplementalInvoice={createSupplementalInvoice} onCreateTravelerAddition={createTravelerAdditionInvoice} onOpenInvoice={openExistingInvoice} onDeleteSupplementalInvoice={deleteSupplementalInvoice}
@@ -1423,7 +1426,7 @@ function TrackingEditor({ initialPaymentTab, open, item, isNewRecord, settings, 
 }) {
   const { language } = useI18n();
   const th = language === 'th';
-  const [bookingTab,setBookingTab]=useState(initialPaymentTab?'payment':'customer');
+  const [bookingTab,setBookingTab]=useState(()=>{if(initialPaymentTab)return 'payment';if(!item||isNewRecord)return 'customer';const stage=getJourneyStage(item);if(['flight_reserved','invoice_1_sent','land_invoice_received','visa_sent'].includes(stage))return 'payment';if(['land_payment_pending','full_payment_received'].includes(stage))return 'land';const group=stageGroup[stage];return group==='sales'?'customer':group==='booking'||group==='visa'?'flight':'travel';});
   const [form, setForm] = useState<CustomerTracking | null>(item);
   const [paymentDraft, setPaymentDraft] = useState<{ type: PaymentTransactionType; invoiceId: string; amount: number; paidAt: string; reference: string; note: string; slipFile: File | null }>({ type: 'ticket_deposit', invoiceId: '', amount: 0, paidAt: isoToday(), reference: '', note: '', slipFile: null });
   const [ackPreview, setAckPreview] = useState<PaymentAcknowledgement | null>(null);

@@ -21,6 +21,8 @@ import { AdditionalItemsEditor } from './AdditionalItemsEditor';
 
 interface Props {
   initialTrackingId?: string;
+  initialNewBooking?: boolean;
+  onBookingBack?: () => void;
   initialInvoiceId?: string;
   settings: GlobalSettings;
   packages: TourPackage[];
@@ -1271,6 +1273,7 @@ export function CustomerTrackingWorkspace(props: Props) {
   }
 
   const pendingNewDraft = readTrackingDraft(NEW_TRACKING_DRAFT_KEY);
+  React.useEffect(() => { if (props.initialNewBooking) startNewTracking(); }, []);
   function startNewTracking() {
     if (pendingNewDraft) {
       const startFresh = window.confirm(th
@@ -1294,7 +1297,7 @@ export function CustomerTrackingWorkspace(props: Props) {
   }
 
   return <div className="tracking-shell journey-shell unified-module-view">
-    <main className="tracking-main journey-main">
+    <main className="tracking-main journey-main" style={editing ? {display:"none"} : undefined}>
       <div className="workspace-pagebar">
         <button className="workspace-back-button" onClick={props.onBack}><ArrowLeft/>{th ? 'กลับ Dashboard' : 'Back to dashboard'}</button>
         <div className="workspace-pagebar-title"><span>CRM / SALES</span><strong>{th ? 'ติดตามลูกค้าและสถานะการเดินทาง' : 'Customer tracking & journey'}</strong></div>
@@ -1376,7 +1379,7 @@ export function CustomerTrackingWorkspace(props: Props) {
 
     <TrackingEditor open={Boolean(editing)} item={editing} isNewRecord={editingIsNew} settings={props.settings} packages={props.packages} users={props.users} currentUser={props.currentUser}
       payments={editing ? paymentsFor(editing.id, props.payments) : []} invoices={editing ? supplementalInvoicesFor(editing.id, props.invoices) : []} acknowledgementInvoices={editing ? props.invoices.filter((invoice) => invoice.trackingId === editing.id && invoice.installment === 'balance') : []}
-      onClose={() => { setEditing(null); setEditingIsNew(false); }} onSave={async (item) => { await props.onSaveTracking(item); setEditingIsNew(false); setEditing(item); }}
+      allInvoices={editing ? props.invoices.filter(i=>i.trackingId===editing.id) : []} onClose={() => { setEditing(null); setEditingIsNew(false); props.onBookingBack?.(); }} onSave={async (item) => { await props.onSaveTracking(item); setEditingIsNew(false); setEditing(item); }}
       onSavePayment={props.onSavePayment} onDeletePayment={props.onDeletePayment} onSaveInvoice={props.onSaveInvoice} onIssueInvoice={issueInvoice}
       onCreateSupplementalInvoice={createSupplementalInvoice} onCreateTravelerAddition={createTravelerAdditionInvoice} onOpenInvoice={openExistingInvoice} onDeleteSupplementalInvoice={deleteSupplementalInvoice}
       onUploadPaymentSlip={props.onUploadPaymentSlip} onGetPaymentSlipUrl={props.onGetPaymentSlipUrl} onDeletePaymentSlip={props.onDeletePaymentSlip}/>
@@ -1404,8 +1407,8 @@ function paymentTypeLabel(type: PaymentTransactionType, th: boolean) {
   return labels[type];
 }
 
-function TrackingEditor({ open, item, isNewRecord, settings, packages, users, currentUser, payments, invoices, acknowledgementInvoices, onClose, onSave, onSavePayment, onDeletePayment, onSaveInvoice, onIssueInvoice, onCreateSupplementalInvoice, onCreateTravelerAddition, onOpenInvoice, onDeleteSupplementalInvoice, onUploadPaymentSlip, onGetPaymentSlipUrl, onDeletePaymentSlip }: {
-  open: boolean; item: CustomerTracking | null; isNewRecord: boolean; settings: GlobalSettings; packages: TourPackage[]; users: User[]; currentUser: User; payments: PaymentTransaction[]; invoices: PaymentInvoice[]; acknowledgementInvoices: PaymentInvoice[];
+function TrackingEditor({ open, item, isNewRecord, settings, packages, users, currentUser, payments, invoices, acknowledgementInvoices, allInvoices, onClose, onSave, onSavePayment, onDeletePayment, onSaveInvoice, onIssueInvoice, onCreateSupplementalInvoice, onCreateTravelerAddition, onOpenInvoice, onDeleteSupplementalInvoice, onUploadPaymentSlip, onGetPaymentSlipUrl, onDeletePaymentSlip }: {
+  open: boolean; item: CustomerTracking | null; isNewRecord: boolean; settings: GlobalSettings; packages: TourPackage[]; users: User[]; currentUser: User; payments: PaymentTransaction[]; invoices: PaymentInvoice[]; acknowledgementInvoices: PaymentInvoice[]; allInvoices: PaymentInvoice[];
   onClose: () => void; onSave: (item: CustomerTracking) => Promise<void>; onSavePayment: (item: PaymentTransaction) => Promise<void>; onDeletePayment: (id: string) => Promise<void>; onSaveInvoice: (item: PaymentInvoice) => Promise<void>;
   onIssueInvoice: (tracking: CustomerTracking, installment: InvoiceInstallment) => Promise<void>;
   onCreateSupplementalInvoice: (tracking: CustomerTracking, draft: { title: string; dueDate: string; note: string; lineItems: SupplementalInvoiceLine[] }) => Promise<void>;
@@ -1418,6 +1421,7 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
 }) {
   const { language } = useI18n();
   const th = language === 'th';
+  const [bookingTab,setBookingTab]=useState('customer');
   const [form, setForm] = useState<CustomerTracking | null>(item);
   const [paymentDraft, setPaymentDraft] = useState<{ type: PaymentTransactionType; invoiceId: string; amount: number; paidAt: string; reference: string; note: string; slipFile: File | null }>({ type: 'ticket_deposit', invoiceId: '', amount: 0, paidAt: isoToday(), reference: '', note: '', slipFile: null });
   const [ackPreview, setAckPreview] = useState<PaymentAcknowledgement | null>(null);
@@ -2193,18 +2197,23 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
     additionalItemsTotal: form.additionalItemsTotal,
   }) : null;
 
-  return <Modal open={open} title={th ? 'Customer Journey — รายละเอียดและขั้นตอนดำเนินงาน' : 'Customer Journey — workflow details'} onClose={requestClose} wide closeOnBackdrop={false} closeOnEscape={false}>
-    <div className={`tracking-draft-status ${hasUnsavedChanges || draftRestored ? 'active' : ''}`}>
-      <div className="tracking-draft-status-icon"><FileCheck2/></div>
-      <div className="tracking-draft-status-copy">
-        <b>{hasUnsavedChanges ? (th ? 'กำลังบันทึก Draft อัตโนมัติ' : 'Auto-saving draft') : draftRestored ? (th ? 'กู้ Draft ล่าสุดกลับมาแล้ว' : 'Latest draft restored') : (th ? 'Draft พร้อมใช้งาน' : 'Draft protection ready')}</b>
-        <span>{draftSavedAt ? `${th ? 'บันทึกล่าสุด' : 'Last saved'} ${formatDraftTime(draftSavedAt, th)}` : (th ? 'ข้อมูลที่แก้ไขจะถูกเก็บอัตโนมัติใน Browser เครื่องนี้' : 'Changes are automatically kept in this browser')}</span>
-      </div>
-      <button type="button" className="ghost-button tracking-save-draft" onClick={saveDraftNow}><FileText/>{th ? 'บันทึก Draft ตอนนี้' : 'Save draft now'}</button>
-    </div>
-    <div className="journey-editor">
-      <div className="journey-editor-summary"><div><span>{th ? 'สถานะปัจจุบัน' : 'Current stage'}</span><strong>{stageLabel(currentStage, th)}</strong><small>{form.opportunityName || form.customerName || '-'}</small></div><div><span>{th ? 'งานถัดไป' : 'Next action'}</span><strong>{form.nextAction || nextRecommendedAction(form, th)}</strong><small>{form.nextActionDueDate ? formatDate(form.nextActionDueDate, language) : th ? 'ยังไม่กำหนด Deadline' : 'No deadline'}</small></div><div><span>{th ? 'ยอดรับชำระ / คงเหลือ' : 'Paid / remaining'}</span><strong>{formatTHB(totalPaid, language)} / {formatTHB(Math.max(0, receivableTotal - totalPaid), language)}</strong><small>{form.passengerCount + addedPassengerCount(form)} {th ? 'ท่านรวม' : 'total pax'}</small></div></div>
 
+  if (!open) return null;
+  const group=stageGroup[currentStage];
+  const progressIndex=group==='sales'?0:group==='booking'?1:group==='visa'?2:group==='travel'?3:4;
+  const tabLabels=th?['ลูกค้า','แพ็กเกจและราคา','ตั๋วและวีซ่า','ใบแจ้งหนี้และรับชำระ','Land และกำไร','เดินทางและปิดงาน']:['Customer','Package & pricing','Flights & visa','Invoices & payments','Land & profit','Travel & closure'];
+  const tabIds=['customer','package','flight','payment','land','travel'];
+  const steps=th?['เสนอราคา','จองตั๋ว / งวด 1','วีซ่า / งวด 2','พร้อมเดินทาง','หลังเดินทาง']:['Quotation','Flight / payment 1','Visa / payment 2','Ready to travel','After travel'];
+  const stepTabs=['customer','flight','flight','travel','travel'];
+  const completedMilestones=[Boolean(form.quotationSentAt),Boolean(form.bookingConfirmedAt),Boolean(form.firstPaymentReceivedAt||form.depositStatus==='paid'),Boolean(form.visaSentAt),Boolean(form.fullPaymentReceivedAt||form.balanceStatus==='paid'),Boolean(form.readyToTravelAt),Boolean(form.closedAt)].filter(Boolean).length;
+  const nextTab=currentStage==='flight_reserved'||currentStage==='invoice_1_sent'||currentStage==='land_invoice_received'||currentStage==='visa_sent'?'payment':currentStage==='land_payment_pending'?'land':stepTabs[progressIndex];
+  const nextInvoice=currentStage==='flight_reserved'?(form.paymentPlan==='full_payment'?'full':'deposit'):currentStage==='land_invoice_received'&&form.paymentPlan!=='full_payment'?'balance':null;
+  return <div className="bo-booking-detail" data-tab={bookingTab}>
+    <style>{"\n.bo-booking-detail{padding:22px 24px 95px;max-width:1500px;margin:0 auto;min-width:0;color:#3b332a}\n.bo-booking-detail .bo-booking-head{display:flex;align-items:center;gap:12px;margin:12px 0 26px}\n.bo-booking-detail .bo-booking-head h1{font-size:25px;margin:0;font-weight:500}\n.bo-booking-detail .bo-booking-progress{padding:12px 24px 16px;margin-bottom:26px}\n.bo-booking-detail .bo-progress-steps{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}\n.bo-booking-detail .bo-progress-steps button{border:0;border-top:4px solid #dfd8c9;background:transparent;padding:8px 2px;color:#82776b;font-size:11px;text-align:center}\n.bo-booking-detail .bo-progress-steps button.complete{border-color:#59483b;color:#59483b}\n.bo-booking-detail .bo-progress-steps button.current{border-color:#b18d51;color:#59483b;font-weight:600}\n.bo-booking-detail .bo-next-step{border:1px solid #e6dccd;border-radius:12px;background:#faf7ef;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:8px 0 10px}\n.bo-booking-detail .bo-next-step strong{display:block;font-size:18px;margin:3px 0}\n.bo-booking-detail .bo-next-step small,.bo-booking-detail .bo-next-step p{color:#82776b;font-size:13px;margin:0}\n.bo-booking-detail .bo-gold-btn{background:#b18d51;border:1px solid #b18d51;color:#fff;border-radius:999px;padding:12px 20px;font-weight:600;min-height:42px}\n.bo-booking-detail .bo-detail-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(250px,1fr);gap:20px;align-items:start}\n.bo-booking-detail .bo-booking-tabs{display:flex;gap:12px;overflow-x:auto;white-space:nowrap;border-bottom:1px solid #e6dccd;margin-bottom:16px}\n.bo-booking-detail .bo-booking-tabs button{padding:12px 5px;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:#82776b;font-size:13px}\n.bo-booking-detail .bo-booking-tabs button.active{color:#59483b;border-bottom-color:#59483b;font-weight:600}\n.bo-booking-detail .bo-editor-content{min-width:0;display:grid;gap:12px}\n.bo-booking-detail .journey-workflow-section{background:#fffdf9;border:1px solid #e6dccd;border-radius:8px;padding:18px 24px;min-width:0;box-shadow:0 8px 24px #40332308}\n.bo-booking-detail .journey-section-title{border-bottom:1px solid #e6dccd;padding:0 0 15px;margin-bottom:16px}\n.bo-booking-detail .journey-section-title h3{font-size:16px;color:#3b332a;margin:0}\n.bo-booking-detail .journey-section-title>span,.bo-booking-detail .journey-section-title>i{display:none}\n.bo-booking-detail .journey-section-title p{display:none}\n.bo-booking-detail .tracking-form-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}\n.bo-booking-detail .field{min-width:0}\n.bo-booking-detail .field input,.bo-booking-detail .field select,.bo-booking-detail .field textarea{max-width:100%;border-radius:10px;border-color:#d9ded9;background:#fff}\n.bo-booking-detail .bo-summary{display:grid;gap:12px;position:sticky;top:12px;min-width:0}\n.bo-booking-detail .bo-summary .bo-section-card{padding:16px}\n.bo-booking-detail .bo-summary h3{font-size:12px;font-weight:500;color:#82776b;margin:0 0 12px}\n.bo-booking-detail .bo-summary-row{display:flex;justify-content:space-between;align-items:start;gap:12px;border-bottom:1px solid #ede9df;padding:9px 0;font-size:13px}\n.bo-booking-detail .bo-summary-row:last-child{border-bottom:0}\n.bo-booking-detail .bo-summary-row span{color:#82776b}\n.bo-booking-detail .bo-summary-row b{font-weight:500;text-align:right;overflow-wrap:anywhere}\n.bo-booking-detail .bo-summary-row button{background:none;border:0;color:#315f50;text-align:right;overflow-wrap:anywhere}\n.bo-booking-detail .bo-booking-footer{position:sticky;bottom:0;z-index:25;margin:22px -24px -95px;padding:12px 24px;background:#fbf8f3ee;backdrop-filter:blur(8px);border-top:1px solid #e6dccd;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}\n.bo-booking-detail .bo-booking-footer .tracking-modal-draft-actions{display:flex;gap:8px;align-items:center}\n.bo-booking-detail .bo-booking-footer .primary-button{background:#b18d51;border-color:#b18d51;border-radius:999px}\n.bo-booking-detail .bo-editor-content>[data-step]{display:none}\n.bo-booking-detail[data-tab=customer] .bo-editor-content>[data-step=\"01\"],.bo-booking-detail[data-tab=customer] .bo-editor-content>[data-step=\"10\"],.bo-booking-detail[data-tab=package] .bo-editor-content>[data-step=\"02\"],.bo-booking-detail[data-tab=flight] .bo-editor-content>[data-step=\"03\"],.bo-booking-detail[data-tab=flight] .bo-editor-content>[data-step=\"04\"],.bo-booking-detail[data-tab=payment] .bo-editor-content>[data-step=\"03\"],.bo-booking-detail[data-tab=payment] .bo-editor-content>[data-step=\"04\"],.bo-booking-detail[data-tab=payment] .bo-editor-content>[data-step=\"05\"],.bo-booking-detail[data-tab=payment] .bo-editor-content>[data-step=\"06\"],.bo-booking-detail[data-tab=land] .bo-editor-content>[data-step=\"07\"],.bo-booking-detail[data-tab=travel] .bo-editor-content>[data-step=\"08\"],.bo-booking-detail[data-tab=travel] .bo-editor-content>[data-step=\"09\"],.bo-booking-detail[data-tab=travel] .bo-editor-content>[data-step=\"10\"]{display:block}\n.bo-booking-detail[data-tab=flight] [data-step=\"03\"]>.journey-invoice-card,.bo-booking-detail[data-tab=flight] [data-step=\"03\"]>.invoice1-added-groups,.bo-booking-detail[data-tab=flight] [data-step=\"03\"]>.child-invoice-price-preview,.bo-booking-detail[data-tab=flight] [data-step=\"04\"]>.journey-invoice-card{display:none}\n.bo-booking-detail[data-tab=payment] [data-step=\"03\"]>:not(.journey-section-title):not(.journey-invoice-card):not(.invoice1-added-groups):not(.child-invoice-price-preview),.bo-booking-detail[data-tab=payment] [data-step=\"04\"]>:not(.journey-section-title):not(.journey-invoice-card):not(.visa-readiness-alert){display:none}\n.bo-booking-detail[data-tab=payment] [data-step=\"04\"]:not(:has(.journey-invoice-card)){display:none}\n@media(max-width:1100px){.bo-booking-detail .bo-detail-grid{grid-template-columns:minmax(0,1fr)}.bo-booking-detail .bo-summary{position:static;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}}\n@media(max-width:600px){.bo-booking-detail{padding:12px 10px 80px}.bo-booking-detail .tracking-form-grid{grid-template-columns:minmax(0,1fr)}.bo-booking-detail .tracking-form-grid .span-2{grid-column:1/-1}.bo-booking-detail .journey-workflow-section{padding:14px}.bo-booking-detail .bo-booking-footer{margin-left:-10px;margin-right:-10px;padding:10px}}\n"}</style>
+    <small style={{color:'#82776b'}}>{th?'การจอง':'Bookings'} › {isNewRecord?(th?'จองใหม่':'New booking'):(form.sourceQuotationNo||form.customerName)}</small>
+    <header className="bo-booking-head"><button className="bo-sidebar-toggle" type="button" onClick={requestClose}><ArrowLeft size={16}/></button><div><h1>{form.opportunityName||form.customerName||(th?'สร้างการจองใหม่':'New booking')}</h1><small style={{color:'#82776b'}}>{form.customerName}</small></div><span className={'bo-tag '+(form.status==='lost'?'red':form.status==='won'?'green':'')}>{trackingStatusLabel(form.status,th)}</span></header>
+    <section className="bo-section-card bo-booking-progress"><div className="bo-progress-steps">{steps.map((label,index)=><button type="button" key={label} className={index<progressIndex?'complete':index===progressIndex?'current':''} onClick={()=>setBookingTab(stepTabs[index])}>{label}</button>)}</div><div className="bo-next-step"><div><small>{th?'ขั้นตอนปัจจุบัน':'Current step'}</small><strong>{stageLabel(currentStage,th)}</strong><p>{form.nextAction||nextRecommendedAction(form,th)}</p></div>{currentStage!=='closed'&&currentStage!=='cancelled'&&<button type="button" className="bo-gold-btn" onClick={()=>{setBookingTab(nextTab);if(nextInvoice)void onIssueInvoice(normalizeBeforeSave(),nextInvoice)}}>{nextInvoice?(nextInvoice==='full'?'ออก Invoice Full Payment':nextInvoice==='balance'?'ออก Invoice 2':'ออก Invoice 1'):(th?'ไปขั้นตอนถัดไป':'Open current action')}</button>}</div><small style={{color:'#82776b'}}>{th?'ทำแล้ว':'Completed'} {completedMilestones} {th?'จาก':'of'} 7</small></section>
+    <div className="bo-detail-grid"><div style={{minWidth:0}}><small style={{color:'#82776b'}}>{th?'ข้อมูลการจอง':'Booking information'}</small><nav className="bo-booking-tabs" role="tablist">{tabIds.map((id,index)=><button type="button" role="tab" aria-selected={bookingTab===id} className={bookingTab===id?'active':''} key={id} onClick={()=>setBookingTab(id)}>{tabLabels[index]}</button>)}</nav><div className="bo-editor-content">
       <WorkflowSection number="01" icon={<MessageSquareText/>} title={th ? 'เสนอราคาและยืนยันการจอง' : 'Quotation & booking confirmation'} subtitle={th ? 'เริ่มจากแจ้งราคา จนลูกค้ายืนยันวันเดินทางและแพ็กเกจ' : 'From quotation to confirmed travel dates and package.'}>
         <div className="tracking-form-grid">
           <label className="field span-2"><span>{th ? 'Opportunity Name / ชื่อรายการ' : 'Opportunity name'}</span><input value={form.opportunityName} onChange={(e) => set('opportunityName', e.target.value)} placeholder={th ? 'เช่น คุณสมชาย 5D4N เดือนตุลาคม' : 'e.g. Mr. Smith 5D4N October'}/></label>
@@ -2469,7 +2478,7 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
         {ackPreview && <SavedReceiptPreview receipt={ackPreview} settings={settings} onClose={() => setAckPreview(null)}/>}
       </WorkflowSection>
 
-      <section className="editor-section supplemental-compact-entry">
+      <section className="editor-section supplemental-compact-entry" data-step="06">
         <div className="supplemental-compact-copy">
           <span><ReceiptText/></span>
           <div><h3>{th ? 'รายการเรียกเก็บเพิ่มเติม' : 'Additional charges'}</h3><p>{th ? 'Invoice 3 เป็นต้นไป เช่น อัปเกรดโรงแรม ระบำหน้ากาก รถขนกระเป๋า หรือบริการที่ลูกค้าขอเพิ่มภายหลัง' : 'Invoice 3+ for hotel upgrades, mask dance, baggage vehicle or later customer requests.'}</p></div>
@@ -2514,9 +2523,11 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
         <div className="tracking-form-grid"><label className="field span-2"><span>{th ? 'งานถัดไป' : 'Next action'}</span><input value={form.nextAction} onChange={(e) => set('nextAction', e.target.value)} placeholder={nextRecommendedAction(form, th)}/></label><label className="field"><span>{th ? 'Deadline งานถัดไป' : 'Next action deadline'}</span><input type="date" value={form.nextActionDueDate} onChange={(e) => set('nextActionDueDate', e.target.value)}/></label><label className="field"><span>{th ? 'สถานะ Workflow ปัจจุบัน' : 'Current workflow stage'}</span><input value={stageLabel(currentStage, th)} readOnly/></label><label className="field span-2"><span>{th ? 'หมายเหตุภายใน' : 'Internal note'}</span><textarea rows={4} value={form.note} onChange={(e) => set('note', e.target.value)}/></label></div>
       </WorkflowSection>
 
-      <div className="modal-actions tracking-modal-actions">
-        <div className="tracking-modal-draft-actions"><button className="ghost-button" onClick={saveDraftNow}><FileText/>{th ? 'บันทึก Draft' : 'Save draft'}</button><button className="ghost-button" onClick={requestClose}>{th ? 'ปิด' : 'Close'}</button></div>
-        <button className="primary-button" disabled={!form.opportunityName.trim() || !form.customerName.trim() || !mixedRateReady(form)} onClick={saveAndStay}><BadgeCheck/>{th ? 'บันทึก Customer Journey' : 'Save customer journey'}</button>
+
+    </div></div><aside className="bo-summary"><section className="bo-section-card"><h3>{th?'สรุปทริป':'Trip summary'}</h3><div className="bo-summary-row"><span>{th?'แพ็กเกจ':'Package'}</span><b>{form.packageName||selectedPackage?.name||'—'}</b></div><div className="bo-summary-row"><span>{th?'วันเดินทาง':'Travel date'}</span><b>{form.travelStartDate?formatDate(form.travelStartDate,language):'—'}</b></div><div className="bo-summary-row"><span>{th?'ผู้เดินทาง':'Travellers'}</span><b>{form.passengerCount+addedPassengerCount(form)} {th?'ท่าน':'pax'}</b></div></section><section className="bo-section-card"><h3>{th?'การเงิน':'Finance'}</h3><div className="bo-summary-row"><span>{th?'ยอดแพ็กเกจ':'Package total'}</span><b>{formatTHB(grandTotal,language)}</b></div><div className="bo-summary-row"><span>{th?'รับแล้ว':'Received'}</span><b>{formatTHB(totalPaid,language)}</b></div><div className="bo-summary-row"><span>{th?'คงเหลือ':'Remaining'}</span><b>{formatTHB(Math.max(0,receivableTotal-totalPaid),language)}</b></div><div className="bo-summary-row"><span>{th?'กำไร':'Profit'}</span><b>{form.profitAmount?formatTHB(form.profitAmount,language):'—'}</b></div></section><section className="bo-section-card"><h3>{th?'เอกสารที่เกี่ยวข้อง':'Related documents'}</h3>{allInvoices.length?allInvoices.map(inv=><div className="bo-summary-row" key={inv.id}><span>{inv.title||'Invoice'}</span><button type="button" onClick={()=>onOpenInvoice(form,inv)}>{inv.invoiceNo}</button></div>):<small>{th?'ยังไม่มีเอกสาร':'No documents'}</small>}</section></aside></div>
+      <div className="modal-actions tracking-modal-actions bo-booking-footer">
+        <div style={{color:"#82776b",fontSize:12}}>{hasUnsavedChanges?(th?"มีการแก้ไข":"Unsaved changes"):(th?"ชุดทดลอง Staging":"Staging working copy")}</div><div className="tracking-modal-draft-actions"><button className="ghost-button" onClick={saveDraftNow}><FileText/>{th ? 'บันทึก Draft' : 'Save draft'}</button><button className="ghost-button" onClick={requestClose}>{th ? 'ปิด' : 'Close'}</button></div>
+        <button className="primary-button" disabled={!form.opportunityName.trim() || !form.customerName.trim() || !mixedRateReady(form)} onClick={saveAndStay}><BadgeCheck/>{th ? 'บันทึก' : 'Save'}</button>
       </div>
 
       {supplementalPanelOpen && <div className="journey-submodal-layer" role="dialog" aria-modal="true" aria-label={th ? 'เรียกเก็บเพิ่มเติม' : 'Additional charge'}>
@@ -2579,8 +2590,7 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
           </div>
         </section>
       </div>}
-    </div>
-  </Modal>;
+  </div>;
 }
 
 function SupplementalLineEditor({ lines, onChange, language, compact = false }: { lines: SupplementalInvoiceLine[]; onChange: (lines: SupplementalInvoiceLine[]) => void; language: 'th' | 'en'; compact?: boolean }) {
@@ -2764,7 +2774,7 @@ function SupplementalInvoiceManager({ tracking, invoices, payments, language, dr
 
 
 function WorkflowSection({ number, icon, title, subtitle, children }: { number: string; icon: React.ReactNode; title: string; subtitle: string; children: React.ReactNode }) {
-  return <section className="editor-section journey-workflow-section"><div className="editor-section-title journey-section-title"><span>{number}</span><i>{icon}</i><div><h3>{title}</h3><p>{subtitle}</p></div></div>{children}</section>;
+  return <section className="editor-section journey-workflow-section" data-step={number}><div className="editor-section-title journey-section-title"><span>{number}</span><i>{icon}</i><div><h3>{title}</h3><p>{subtitle}</p></div></div>{children}</section>;
 }
 function MilestoneField({ label, value, onChange, onToday, th, disabled = false, disabledReason = '' }: { label: string; value: string; onChange: (value: string) => void; onToday: () => void; th: boolean; disabled?: boolean; disabledReason?: string }) {
   return <div className={`milestone-field ${value ? 'done' : ''} ${disabled ? 'disabled' : ''}`}><div><span className="milestone-check">{value ? <Check/> : <Hourglass/>}</span><label><b>{label}</b><input type="date" value={value || ''} disabled={disabled} onChange={(e) => onChange(e.target.value)}/>{disabled && disabledReason && <small>{disabledReason}</small>}</label></div><button type="button" disabled={disabled} onClick={onToday}>{value ? (th ? 'อัปเดตวันนี้' : 'Update today') : (th ? 'ทำเครื่องหมายวันนี้' : 'Mark today')}</button></div>;

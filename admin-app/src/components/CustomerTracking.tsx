@@ -8,7 +8,7 @@ import {
 import {
   CustomerFlightSegment, CustomerTracking, GlobalSettings, HotelCategory, InvoiceDeductionSnapshot, InvoiceDocumentSnapshot,
   InvoiceInstallment, InvoicePackageLineSnapshot, InvoiceTicketBatchSnapshot, JourneyStage, LeadSource,
-  PaymentAccountType, PaymentInvoice, PaymentStageStatus, PaymentTransaction, PaymentTransactionType, PricingChannel, QuotationRecord,
+  ActualPaymentDestination, PaymentAcknowledgement, PaymentConfirmation, PaymentAccountType, PaymentInvoice, PaymentStageStatus, PaymentTransaction, PaymentTransactionType, PricingChannel, QuotationRecord,
   SupplementalInvoiceLine, TourPackage, TrackingStatus, TravelerAddition, User,
 } from '../types';
 import { LanguageSwitch, useI18n } from '../i18n';
@@ -1396,6 +1396,8 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
   const th = language === 'th';
   const [form, setForm] = useState<CustomerTracking | null>(item);
   const [paymentDraft, setPaymentDraft] = useState<{ type: PaymentTransactionType; invoiceId: string; amount: number; paidAt: string; reference: string; note: string; slipFile: File | null }>({ type: 'ticket_deposit', invoiceId: '', amount: 0, paidAt: isoToday(), reference: '', note: '', slipFile: null });
+  const [ackPreview, setAckPreview] = useState<PaymentAcknowledgement | null>(null);
+  const [actualDestination, setActualDestination] = useState<ActualPaymentDestination | ''>('');
   const [supplementalDraft, setSupplementalDraft] = useState<{ title: string; dueDate: string; note: string; lineItems: SupplementalInvoiceLine[] }>({ title: '', dueDate: '', note: '', lineItems: [newSupplementalLine()] });
   const [supplementalBusy, setSupplementalBusy] = useState(false);
   const [travelerDraft, setTravelerDraft] = useState<TravelerAddition>(newTravelerAdditionDraft(item));
@@ -1422,6 +1424,8 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
     const shouldRestore = Boolean(savedDraft && (isNewRecord || draftUpdatedAt > itemUpdatedAt));
     const initialForm = shouldRestore ? { ...savedDraft!.data, travelerAdditions: savedDraft!.data.travelerAdditions || [] } : normalizedItem;
     setForm(initialForm);
+    setAckPreview(null);
+    setActualDestination('');
     baselineRef.current = normalizedItem ? JSON.stringify(normalizedItem) : '';
     setDraftSavedAt(savedDraft?.savedAt || '');
     setDraftRestored(shouldRestore);
@@ -1820,10 +1824,57 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
     setPaymentDraft((current) => ({ ...current, slipFile: file }));
   }
 
+  function confirmedDestination(destination: ActualPaymentDestination): PaymentConfirmation | null {
+    const account = destination === 'owner_transfer' ? paymentAccountSnapshot(settings, 'owner') : null;
+    const last4 = account?.paymentAccountNumber.replace(/\D/g, '').slice(-4) || '';
+    if (account && (!account.paymentAccountName.trim() || !account.paymentBankName.trim() || last4.length !== 4)) {
+      window.alert(th ? 'กรุณาตรวจสอบข้อมูลบัญชีผู้รับในการตั้งค่าก่อน' : 'Check the recipient account settings first.'); return null;
+    }
+    const detail = account ? [account.paymentBankName, account.paymentAccountName, '•••• ' + last4].join(' · ') : destination === 'company_transfer' ? (th ? 'บัญชีบริษัท' : 'Company account') : (th ? 'บัตร / วิธีอื่น' : 'Card / other');
+    if (!window.confirm(th ? 'ยืนยันว่าตรวจสอบการรับเงินจริงแล้ว: ' + detail : 'Confirm actual payment destination: ' + detail)) return null;
+    return { destination, confirmedAt: new Date().toISOString(), confirmedBy: currentUser.id, ...(account ? { bankName: account.paymentBankName, accountName: account.paymentAccountName, accountLast4: last4 } : {}) };
+  }
+  async function confirmExistingDestination(payment: PaymentTransaction, destination: ActualPaymentDestination) {
+    if (paymentBusy || payment.type !== 'package_balance' || payment.trackingId !== currentForm.id || payment.paymentConfirmation?.acknowledgement) return;
+    const confirmation = confirmedDestination(destination);
+    if (!confirmation) return;
+    setPaymentBusy(payment.id);
+    try { await onSavePayment({ ...payment, paymentConfirmation: confirmation }); }
+    catch (error) { console.error('Payment destination confirmation failed', error); }
+    finally { setPaymentBusy(''); }
+  }
+  function balanceInvoiceForAcknowledgement(payment: PaymentTransaction) {
+    const candidates = invoices.filter((inv) => inv.trackingId === payment.trackingId && inv.installment === 'balance' && inv.status !== 'cancelled');
+    return payment.invoiceId ? candidates.find((inv) => inv.id === payment.invoiceId) : candidates.length === 1 ? candidates[0] : undefined;
+  }
+  async function issueAcknowledgement(payment: PaymentTransaction) {
+    if (paymentBusy || payment.trackingId !== currentForm.id || payment.type !== 'package_balance' || !Number.isFinite(payment.amount) || payment.amount <= 0 || !payment.paidAt || payment.paidAt.slice(0,10) > isoToday()) return;
+    const confirmation = payment.paymentConfirmation;
+    if (!confirmation || confirmation.destination !== 'owner_transfer' || !confirmation.confirmedAt || !confirmation.bankName || !confirmation.accountName || !confirmation.accountLast4) return;
+    if (confirmation.acknowledgement) { setAckPreview(confirmation.acknowledgement); return; }
+    const invoice = balanceInvoiceForAcknowledgement(payment);
+    if (!invoice) { window.alert(th ? 'ไม่พบ Invoice 2 ที่ตรงกับรายการรับชำระ กรุณาตรวจสอบก่อนออกเอกสาร' : 'No matching Invoice 2. Verify the payment before issuing.'); return; }
+    if (!item || item.id !== payment.trackingId || !item.customerName.trim()) return;
+    if (hasUnsavedChanges) { window.alert(th ? 'กรุณาบันทึกข้อมูลลูกค้าก่อนออกเอกสาร' : 'Save customer details before issuing.'); return; }
+    if (!window.confirm(th ? 'ยืนยันออกเอกสารสำหรับยอดรับจริง ' + formatTHB(payment.amount, language) + ' เท่านั้น?' : 'Issue acknowledgement for this actual payment of ' + formatTHB(payment.amount, language) + '?')) return;
+    const acknowledgement: PaymentAcknowledgement = {
+      number: 'PA-' + payment.paidAt.slice(0,4) + '-' + payment.id.replace(/^pay_/, '').toUpperCase(),
+      issuedAt: isoToday(), customerName: item.customerName, invoiceNo: invoice.invoiceNo, packageName: item.packageName || '', travelDate: item.travelStartDate || '',
+      paidAt: payment.paidAt, amount: payment.amount, reference: payment.reference || '',
+      bankName: confirmation.bankName, accountName: confirmation.accountName, accountLast4: confirmation.accountLast4,
+    };
+    setPaymentBusy(payment.id);
+    try { await onSavePayment({ ...payment, paymentConfirmation: { ...confirmation, acknowledgement } }); setAckPreview(acknowledgement); }
+    catch (error) { console.error('Acknowledgement issuance failed', error); }
+    finally { setPaymentBusy(''); }
+  }
+
   async function addPayment() {
     if (!mixedRateReady(currentForm)) { window.alert(th ? 'กรุณากรอกราคาขายตามสัญชาติให้ครบก่อนรับชำระ' : 'Enter all applicable nationality selling prices before recording payment.'); return; }
     if (paymentDraft.amount <= 0 || !paymentDraft.paidAt || paymentBusy) return;
     if (paymentDraft.type === 'supplemental' && !paymentDraft.invoiceId) { window.alert(th ? 'กรุณาเลือก Invoice เพิ่มเติมที่รับชำระ' : 'Select the supplemental invoice being paid.'); return; }
+    const confirmation = paymentDraft.type === 'package_balance' && actualDestination ? confirmedDestination(actualDestination) : null;
+    if (paymentDraft.type === 'package_balance' && actualDestination && !confirmation) return;
     const now = new Date().toISOString();
     const paymentId = makeId('pay');
     setPaymentBusy(paymentId);
@@ -1839,6 +1890,7 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
             ? (invoices.find((invoice) => invoice.trackingId === currentForm.id && invoice.installment === 'full' && invoice.status !== 'cancelled')?.id || '')
             : ['supplemental', 'ticket_deposit'].includes(paymentDraft.type) ? paymentDraft.invoiceId : '',
         type: paymentDraft.type,
+        ...(confirmation ? { paymentConfirmation: confirmation } : {}),
         amount: paymentDraft.amount,
         paidAt: paymentDraft.paidAt,
         reference: paymentDraft.reference,
@@ -1948,6 +2000,7 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
       }
       setForm(next);
       await onSave({ ...next, updatedAt: now });
+      setActualDestination('');
       setPaymentDraft({ type: (next.paymentPlan || 'installments') === 'full_payment' ? 'full_payment' : 'ticket_deposit', invoiceId: '', amount: 0, paidAt: isoToday(), reference: '', note: '', slipFile: null });
       setSlipInputKey((key) => key + 1);
     } catch (error) {
@@ -2349,10 +2402,12 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
                 : type === 'full_payment'
                   ? Math.max(0, (fullInvoice?.amount || receivableTotal) - (fullInvoice ? invoicePaidAmount(fullInvoice.id, payments) : 0))
                   : paymentDraft.amount;
+            setActualDestination('');
             setPaymentDraft({ ...paymentDraft, type, invoiceId: type === 'supplemental' ? (firstGeneral?.id || '') : type === 'package_balance' ? (balanceInvoice?.id || '') : type === 'full_payment' ? (fullInvoice?.id || '') : '', amount: nextAmount });
           }}>{availablePaymentTypes.map((x) => <option key={x} value={x}>{paymentTypeLabel(x, th)}</option>)}</select></label>
           {paymentDraft.type === 'ticket_deposit' && addedInvoice1Documents.length > 0 && <label className="field payment-invoice-link"><span>{th ? 'เลือก Invoice 1 ที่รับชำระ' : 'Invoice 1 being paid'}</span><select value={paymentDraft.invoiceId} onChange={(e) => { const invoiceId = e.target.value; const target = addedInvoice1Documents.find((x) => x.id === invoiceId); setPaymentDraft({ ...paymentDraft, invoiceId, amount: target ? Math.max(0, target.amount - invoicePaidAmount(target.id, payments)) : Math.max(0, deposit - ticketPaidAmount(currentForm, payments)) }); }}><option value="">{th ? `Invoice 1 — ผู้เดินทางชุดแรก (${formatTHB(Math.max(0, deposit - ticketPaidAmount(currentForm, payments)), language)})` : `Invoice 1 — original group (${formatTHB(Math.max(0, deposit - ticketPaidAmount(currentForm, payments)), language)})`}</option>{addedInvoice1Documents.filter((x) => x.status !== 'cancelled').map((x, index) => { const addition = activeTravelerAdditions(currentForm).find((entry) => entry.invoiceId === x.id); return <option key={x.id} value={x.id}>{`${th ? 'Invoice 1 ผู้เดินทางเพิ่ม' : 'Invoice 1 added travellers'} ${index + 1} · PNR ${addition?.pnr || '-'} · ${formatTHB(Math.max(0, x.amount - invoicePaidAmount(x.id, payments)), language)}`}</option>; })}</select></label>}
           {paymentDraft.type === 'supplemental' && <label className="field payment-invoice-link"><span>{th ? 'เลือก Invoice เพิ่มเติม' : 'Supplemental invoice'}</span><select value={paymentDraft.invoiceId} onChange={(e) => { const invoiceId = e.target.value; const target = payableSupplementalInvoices(currentForm, invoices).find((x) => x.id === invoiceId); setPaymentDraft({ ...paymentDraft, invoiceId, amount: target ? Math.max(0, target.amount - invoicePaidAmount(target.id, payments)) : 0 }); }}><option value="">{th ? '— เลือก Invoice —' : '— Select invoice —'}</option>{payableSupplementalInvoices(currentForm, invoices).filter((x) => x.status !== 'cancelled').map((x) => <option key={x.id} value={x.id}>{`Invoice ${x.sequenceNumber} · ${x.invoiceNo} · ${formatTHB(Math.max(0, x.amount - invoicePaidAmount(x.id, payments)), language)}`}</option>)}</select></label>}
+          {paymentDraft.type === 'package_balance' && <label className="field payment-invoice-link"><span>{th ? 'บัญชีที่รับเงินจริง (งวดที่ 2)' : 'Actual receiving account (Payment 2)'}</span><select value={actualDestination} onChange={(e) => setActualDestination(e.target.value as ActualPaymentDestination | '')}><option value="">{th ? 'ยังไม่ได้ยืนยันบัญชี' : 'Not yet verified'}</option><option value="owner_transfer">{th ? 'โอนเข้าบัญชีเจ้านาย' : 'Owner account transfer'}</option><option value="company_transfer">{th ? 'โอนเข้าบัญชีบริษัท — ฝ่ายบัญชีออกใบเสร็จ' : 'Company transfer — accounting issues receipt'}</option><option value="card_or_other">{th ? 'บัตรเครดิต / วิธีอื่น' : 'Card / other'}</option></select><small>{th ? 'เลือกจากยอดรับจริง ไม่ใช่บัญชีที่ระบุใน Invoice' : 'Use the actual destination, not the invoice instructions.'}</small></label>}
           <MoneyField label={th ? 'จำนวนเงิน' : 'Amount'} value={paymentDraft.amount} onChange={(amount) => setPaymentDraft({ ...paymentDraft, amount })}/>
           <label className="field"><span>{th ? 'วันที่รับชำระ' : 'Paid date'}</span><input type="date" value={paymentDraft.paidAt} onChange={(e) => setPaymentDraft({ ...paymentDraft, paidAt: e.target.value })}/></label>
           <label className="field"><span>{th ? 'เลขอ้างอิง / ผู้ชำระ' : 'Reference / payer'}</span><input value={paymentDraft.reference} onChange={(e) => setPaymentDraft({ ...paymentDraft, reference: e.target.value })}/></label>
@@ -2371,17 +2426,34 @@ function TrackingEditor({ open, item, isNewRecord, settings, packages, users, cu
           {payments.length ? payments.map((payment) => <div className="payment-ledger-row payment-ledger-row-with-slip" key={payment.id}>
             <span>{payment.paidAt ? formatDate(payment.paidAt, language) : '-'}</span>
             <span>{paymentTypeLabel(payment.type, th)}{payment.invoiceId ? <small className="payment-linked-invoice">{invoices.find((x) => x.id === payment.invoiceId)?.invoiceNo || ''}</small> : null}</span>
-            <span>{payment.reference || payment.note || '-'}</span>
+            <span>{payment.reference || payment.note || '-'}{payment.type === 'package_balance' && <small className="payment-linked-invoice">{payment.paymentConfirmation?.destination === 'owner_transfer' ? (th ? 'บัญชีเจ้านาย' : 'Owner transfer') : payment.paymentConfirmation?.destination === 'company_transfer' ? (th ? 'บัญชีบริษัท' : 'Company transfer') : payment.paymentConfirmation?.destination === 'card_or_other' ? (th ? 'บัตร / วิธีอื่น' : 'Card / other') : (th ? 'ยังไม่ยืนยันบัญชี' : 'Unverified account')}</small>}</span>
             <strong className={payment.type === 'refund' ? 'negative' : ''}>{payment.type === 'refund' ? '-' : ''}{formatTHB(Math.abs(payment.amount), language)}</strong>
             <div className="payment-slip-actions">
               {payment.slipPath ? <button type="button" className="slip-view-button" disabled={paymentBusy === payment.id} onClick={() => viewPaymentSlip(payment)}>{paymentBusy === payment.id ? <LoaderCircle className="spin"/> : <ExternalLink/>}<span>{th ? 'ดูสลิป' : 'View'}</span></button> : <span className="no-slip">{th ? 'ยังไม่มีสลิป' : 'No slip'}</span>}
               <label className="slip-upload-mini" title={th ? 'แนบหรือเปลี่ยนสลิป' : 'Attach or replace slip'}><input type="file" accept="image/png,image/jpeg,image/webp,application/pdf" disabled={Boolean(paymentBusy)} onChange={(e) => { const file = e.currentTarget.files?.[0] || null; e.currentTarget.value = ''; if (file) void replacePaymentSlip(payment, file); }}/><Upload/><span>{payment.slipPath ? (th ? 'เปลี่ยน' : 'Replace') : (th ? 'แนบ' : 'Attach')}</span></label>
               {payment.slipFileName && <small title={payment.slipFileName}>{payment.slipFileName}</small>}
             </div>
-            <button className="danger" disabled={Boolean(paymentBusy)} onClick={() => window.confirm(th ? 'ลบรายการรับชำระนี้และไฟล์สลิป?' : 'Delete this payment and its slip?') && onDeletePayment(payment.id)}><Trash2/></button>
+            <div className="payment-ack-actions">
+              {payment.type === 'package_balance' && !payment.paymentConfirmation?.acknowledgement && <select aria-label={th ? 'ยืนยันบัญชีที่รับเงินจริง' : 'Verify receiving account'} disabled={Boolean(paymentBusy)} value={payment.paymentConfirmation?.destination || ''} onChange={(e) => { if (e.target.value) void confirmExistingDestination(payment, e.target.value as ActualPaymentDestination); }}><option value="" disabled>{th ? 'ยืนยันบัญชี' : 'Verify account'}</option><option value="owner_transfer">{th ? 'เจ้านาย' : 'Owner transfer'}</option><option value="company_transfer">{th ? 'บริษัท' : 'Company transfer'}</option><option value="card_or_other">{th ? 'บัตร / อื่น ๆ' : 'Card / other'}</option></select>}
+              {payment.type === 'package_balance' && payment.paymentConfirmation?.destination === 'owner_transfer' && payment.amount > 0 && payment.paidAt && <button type="button" className="slip-view-button" disabled={Boolean(paymentBusy)} onClick={() => void issueAcknowledgement(payment)}><FileCheck2/><span>{payment.paymentConfirmation?.acknowledgement ? (th ? 'ดูเอกสาร PDF' : 'View PDF') : (th ? 'ออกเอกสารรับเงิน' : 'Issue acknowledgement')}</span></button>}
+              <button type="button" className="danger" disabled={Boolean(paymentBusy) || Boolean(payment.paymentConfirmation?.acknowledgement)} title={payment.paymentConfirmation?.acknowledgement ? (th ? 'ออกเอกสารแล้ว ไม่สามารถลบจากหน้านี้' : 'Issued document: deletion disabled here') : undefined} onClick={() => window.confirm(th ? 'ลบรายการรับชำระนี้และไฟล์สลิป?' : 'Delete this payment and its slip?') && onDeletePayment(payment.id)}><Trash2/></button>
+            </div>
           </div>) : <div className="payment-ledger-empty">{th ? 'ยังไม่มีประวัติรับชำระ' : 'No payment transactions yet'}</div>}
           <div className="payment-ledger-total"><span>{th ? 'รับชำระรวม' : 'Total received'}</span><strong>{formatTHB(totalPaid, language)}</strong><span>{th ? 'ยอดคงเหลือ' : 'Balance'}</span><strong>{formatTHB(Math.max(0, receivableTotal - totalPaid), language)}</strong></div>
         </div>
+        {ackPreview && <div className="payment-ack-preview">
+          <div className="payment-ack-toolbar"><strong>{th ? 'เอกสารยืนยันการรับชำระเงิน' : 'Payment acknowledgement'}</strong><button type="button" className="secondary-button" onClick={() => setAckPreview(null)}><X/>{th ? 'ปิด' : 'Close'}</button><button type="button" className="primary-button" onClick={() => void printElementAsA4('payment-ack-print-area', ackPreview.number)}><Download/>{th ? 'พิมพ์ / บันทึก PDF A4' : 'Print / Save A4 PDF'}</button></div>
+          <article id="payment-ack-print-area" className="payment-ack-sheet">
+            <header><div className="payment-ack-brand">BHUTAN CENTER</div><div><span>PAYMENT ACKNOWLEDGEMENT</span><h2>{th ? 'เอกสารยืนยันการรับชำระเงิน' : 'Payment confirmation'}</h2></div></header>
+            <div className="payment-ack-meta"><div><small>{th ? 'เลขที่เอกสาร' : 'Reference'}</small><b>{ackPreview.number}</b></div><div><small>{th ? 'วันที่ออกเอกสาร' : 'Issue date'}</small><b>{formatDate(ackPreview.issuedAt, language)}</b></div></div>
+            <div className="payment-ack-meta"><div><small>{th ? 'ได้รับชำระเงินจาก' : 'Received from'}</small><b>{ackPreview.customerName}</b></div><div><small>Invoice 2</small><b>{ackPreview.invoiceNo}</b></div></div>
+            <p>{ackPreview.packageName}{ackPreview.travelDate ? ' · ' + formatDate(ackPreview.travelDate, language) : ''}</p>
+            <div className="payment-ack-amount"><small>{th ? 'ชำระค่าแพ็กเกจท่องเที่ยวส่วนที่เหลือ งวดที่ 2 (เฉพาะยอดโอนรายการนี้)' : 'Tour package balance — Payment 2 (this transfer only)'}</small><strong>{formatTHB(ackPreview.amount, language)}</strong></div>
+            <div className="payment-ack-meta"><div><small>{th ? 'วันที่ได้รับเงินจริง' : 'Date received'}</small><b>{formatDate(ackPreview.paidAt, language)}</b></div><div><small>{th ? 'วิธีชำระ' : 'Payment method'}</small><b>{th ? 'โอนเงินผ่านธนาคาร' : 'Bank transfer'}</b></div></div>
+            <div className="payment-ack-meta"><div><small>{th ? 'ผู้รับเงิน / บัญชีปลายทาง' : 'Actual recipient / account'}</small><b>{ackPreview.accountName}</b><span>{ackPreview.bankName} · •••• {ackPreview.accountLast4}</span></div><div><small>{th ? 'อ้างอิงการโอน' : 'Transfer reference'}</small><b>{ackPreview.reference || '—'}</b></div></div>
+            <footer>{th ? 'เอกสารยืนยันการได้รับเงินตามรายการข้างต้นเท่านั้น ไม่ใช่ใบกำกับภาษีหรือใบเสร็จรับเงินของบริษัท และไม่ยืนยันว่าชำระครบทั้งแพ็กเกจ' : 'Acknowledges the payment above only. Not a tax invoice or company receipt; does not certify full settlement of the package.'}</footer>
+          </article>
+        </div>}
       </WorkflowSection>
 
       <section className="editor-section supplemental-compact-entry">

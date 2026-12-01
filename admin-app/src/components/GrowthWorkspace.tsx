@@ -126,7 +126,7 @@ const titleByTab:Record<MarketingTab,string> = {
   overview:'ภาพรวมการตลาด', realtime:'ผู้เข้าชมเรียลไทม์', audience:'Audience & Tags', funnel:'Funnel & Retargeting', meta:'Facebook Pixel', google:'Google Analytics & Ads', website:'เว็บไซต์', line:'LINE OA', seo:'SEO',
 };
 
-export function GrowthWorkspace({ staging = false, currentUser, packages, trackings, quotations, onBack, onLogout }:{ staging?:boolean; currentUser:User; packages:TourPackage[]; trackings:CustomerTracking[]; quotations:QuotationRecord[]; onBack:()=>void; onLogout:()=>void; }){
+export function GrowthWorkspace({ currentPath, onNavigateTab, staging = false, currentUser, packages, trackings, quotations, onBack, onLogout }:{ currentPath?:string; onNavigateTab?:(path:string)=>void; staging?:boolean; currentUser:User; packages:TourPackage[]; trackings:CustomerTracking[]; quotations:QuotationRecord[]; onBack:()=>void; onLogout:()=>void; }){
   const [tab,setTab]=useState<MarketingTab>(()=>marketingTabFromPath(typeof window!=='undefined'?window.location.pathname:'/admin/marketing'));
   const [summary,setSummary]=useState<Summary|null>(null);
   const [realtime,setRealtime]=useState<RealtimeSnapshot|null>(null);
@@ -165,14 +165,8 @@ export function GrowthWorkspace({ staging = false, currentUser, packages, tracki
     }
   }
 
-  useEffect(()=>{
-    function handlePopState(){
-      if(!window.location.pathname.startsWith('/admin/marketing'))return;
-      setTab(marketingTabFromPath(window.location.pathname));
-    }
-    window.addEventListener('popstate',handlePopState);
-    return()=>window.removeEventListener('popstate',handlePopState);
-  },[]);
+  useEffect(()=>{if(currentPath)setTab(marketingTabFromPath(currentPath));},[currentPath]);
+
 
   async function refreshRealtime(){
     if(staging)return;
@@ -350,6 +344,7 @@ export function GrowthWorkspace({ staging = false, currentUser, packages, tracki
       </div>
     </div>
 
+    <nav aria-label="เมนูการตลาด" style={{display:'flex',gap:8,flexWrap:'wrap',padding:'12px 20px',borderBottom:'1px solid #e6dccd'}}>{(Object.keys(titleByTab) as MarketingTab[]).map(key=><button key={key} type="button" aria-current={tab===key?'page':undefined} className={tab===key?'primary-button':'ghost-button'} onClick={()=>{if(onNavigateTab)onNavigateTab(MARKETING_TAB_PATHS[key]);else setTab(key)}}>{titleByTab[key]}</button>)}</nav>
     <div className="growth-layout growth-layout--single-nav">
       <main className="growth-main growth-main--single-nav">
         {notice && <div className="growth-notice">{notice}</div>}

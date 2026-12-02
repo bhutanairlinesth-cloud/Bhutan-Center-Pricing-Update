@@ -90,7 +90,7 @@ export function paymentTaxReviewReason(invoice:PaymentInvoice|undefined,destinat
   if(destination&&destination!=='card_or_other'&&invoice.paymentAccountType&&destination!==(invoice.paymentAccountType==='company'?'company_transfer':'owner_transfer'))return 'บัญชีรับเงินจริงไม่ตรงกับ Invoice — ให้ฝ่ายบัญชีตรวจสอบ';
   return '';
 }
-export function preparePaymentAcknowledgement(payment:PaymentTransaction,item:CustomerTracking,invoices:PaymentInvoice[],th:boolean,hasUnsavedChanges=false):PaymentAcknowledgement|null{
+export function preparePaymentAcknowledgement(payment:PaymentTransaction,item:CustomerTracking,invoices:PaymentInvoice[],th:boolean,hasUnsavedChanges=false,eligibilityOnly=false):PaymentAcknowledgement|null{
   if(payment.trackingId!==item.id||payment.type!=='package_balance'||!Number.isFinite(payment.amount)||payment.amount<=0||!payment.paidAt||payment.paidAt.slice(0,10)>isoToday())return null;
   const confirmation=payment.paymentConfirmation;
   if(!confirmation||confirmation.destination!=='owner_transfer'||!confirmation.confirmedAt||!confirmation.bankName||!confirmation.accountName||!confirmation.accountLast4)return null;
@@ -99,11 +99,11 @@ export function preparePaymentAcknowledgement(payment:PaymentTransaction,item:Cu
   const candidates=invoices.filter(i=>i.trackingId===payment.trackingId&&i.installment==='balance'&&i.status!=='cancelled');
   const invoice=payment.invoiceId?candidates.find(i=>i.id===payment.invoiceId):candidates.length===1?candidates[0]:undefined;
   const reviewReason=paymentTaxReviewReason(invoice,confirmation.destination);
-  if(reviewReason){window.alert(reviewReason);return null;}
-  if(invoice?.vatEnabled||Number(invoice?.vatAmount||0)>0){window.alert(th?'เอกสารนี้มี VAT กรุณาให้ฝ่ายบัญชีตรวจสอบและออกเอกสารรับเงินที่ถูกต้อง':'This invoice includes VAT. Accounting must review and issue the appropriate receipt.');return null;}
+  if(reviewReason){if(!eligibilityOnly)window.alert(reviewReason);return null;}
+  if(invoice?.vatEnabled||Number(invoice?.vatAmount||0)>0){if(!eligibilityOnly)window.alert(th?'เอกสารนี้มี VAT กรุณาให้ฝ่ายบัญชีตรวจสอบและออกเอกสารรับเงินที่ถูกต้อง':'This invoice includes VAT. Accounting must review and issue the appropriate receipt.');return null;}
   const referenceNotice=invoice?'':(th?'\nไม่พบ Invoice 2 ที่ยืนยันได้ เอกสารจะไม่ระบุเลข Invoice':'\nNo verified Invoice 2 reference will be printed.');
   const draftNotice=hasUnsavedChanges?(th?'\nเอกสารใช้ข้อมูลลูกค้าที่บันทึกในระบบล่าสุด ไม่ใช่ Draft':'\nUses saved customer details, not the unsaved draft.'):'';
-  if(!window.confirm((th?'ยืนยันออกเอกสารสำหรับยอดรับจริง '+formatTHB(payment.amount,'th')+' เท่านั้น?':'Issue acknowledgement for this actual payment of '+formatTHB(payment.amount,'en')+'?')+referenceNotice+draftNotice))return null;
+  if(!eligibilityOnly&&!window.confirm((th?'ยืนยันออกเอกสารสำหรับยอดรับจริง '+formatTHB(payment.amount,'th')+' เท่านั้น?':'Issue acknowledgement for this actual payment of '+formatTHB(payment.amount,'en')+'?')+referenceNotice+draftNotice))return null;
   return {number:'PA-'+payment.paidAt.slice(0,4)+'-'+payment.id.replace(/^pay_/,'').toUpperCase(),issuedAt:isoToday(),customerName:item.customerName,invoiceNo:invoice?.invoiceNo||'',packageName:item.packageName||'',travelDate:item.travelStartDate||'',paidAt:payment.paidAt,amount:payment.amount,reference:payment.reference||'',bankName:confirmation.bankName,accountName:confirmation.accountName,accountLast4:confirmation.accountLast4};
 }
 function receiptBahtText(amount: number): string {

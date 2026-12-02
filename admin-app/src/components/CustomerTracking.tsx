@@ -842,14 +842,37 @@ function groupLabel(group: 'all' | 'sales' | 'booking' | 'visa' | 'travel' | 'af
     : { all: 'All', sales: 'Quotation', booking: 'Flight / Payment 1', visa: 'Visa / Payment 2', travel: 'Travel ready', after: 'Post-trip' };
   return labels[group];
 }
+// Derive reminders from recorded net receipts rather than a historical invoice status or date.
+function reminderInvoiceReceived(item:CustomerTracking,invoice:PaymentInvoice,invoices:PaymentInvoice[],payments:PaymentTransaction[]){
+ const kind=invoice.installment==='deposit'?'ticket_deposit':invoice.installment==='balance'?'package_balance':invoice.installment==='full'?'full_payment':null;
+ const active=invoices.filter(i=>i.trackingId===item.id&&i.status!=='cancelled');
+ const candidates=kind?active.filter(i=>i.installment===invoice.installment):[];
+ return roundMoney(payments.filter(p=>p.trackingId===item.id&&(p.invoiceId===invoice.id||(!p.invoiceId&&kind!==null&&p.type===kind&&candidates.length===1))).reduce((n,p)=>n+(p.type==='refund'?-Math.abs(p.amount):Math.max(0,p.amount)),0));
+}
 export function workflowDeadline(item:CustomerTracking,invoices:PaymentInvoice[],payments:PaymentTransaction[]){
  const stage=getJourneyStage(item,invoices,payments);
+ if(stage==='closed'||stage==='cancelled')return '';
+ const active=invoices.filter(i=>i.trackingId===item.id&&i.status!=='cancelled'&&i.amount>0);
+ const unknownRefund=payments.some(p=>p.trackingId===item.id&&p.type==='refund'&&(!p.invoiceId||!active.some(i=>i.id===p.invoiceId)));
+ const settled=(i:PaymentInvoice)=>!unknownRefund&&reminderInvoiceReceived(item,i,invoices,payments)>=i.amount-0.01;
+ // An unpaid document on the same day must never be hidden by a paid one.
+ const outstanding=active.filter(i=>i.dueDate&&!settled(i));
  if(normalTwoPaymentFlow(item)){
-  if(stage==='invoice_1_sent')return primaryInvoice(item,invoices,'deposit')?.dueDate||'';
-  if(stage==='visa_sent')return primaryInvoice(item,invoices,'balance')?.dueDate||'';
-  if(['closed','cancelled','first_payment_received','ticket_sent','land_payment_pending','land_paid','itinerary_sent','ready_to_travel','traveling','returned','feedback_requested','feedback_received'].includes(stage))return '';
+  const primary=stage==='invoice_1_sent'?primaryInvoice(item,invoices,'deposit'):stage==='visa_sent'?primaryInvoice(item,invoices,'balance'):undefined;
+  if(primary&&!settled(primary))return primary.dueDate||'';
  }
- return item.nextActionDueDate||'';
+ const saved=(item.nextActionDueDate||'').slice(0,10);
+ if(saved){
+  const paidDeadline=active.some(i=>i.dueDate?.slice(0,10)===saved&&settled(i));
+  const pendingSameDay=outstanding.some(i=>i.dueDate.slice(0,10)===saved);
+  // A distinct, explicitly named non-payment task may legitimately share the date.
+  const action=(item.nextAction||'').trim();
+  const currentAction=nextRecommendedAction(item,true,invoices,payments);
+  const explicitOther=Boolean(action&&action!==currentAction&&!/ชำระ|รับเงิน|invoice|payment|collect|ค่าตั๋ว/i.test(action));
+  if(paidDeadline&&!pendingSameDay&&!explicitOther)return '';
+ }
+ if(normalTwoPaymentFlow(item)&&['first_payment_received','ticket_sent','land_payment_pending','land_paid','itinerary_sent','ready_to_travel','traveling','returned','feedback_requested','feedback_received'].includes(stage))return '';
+ return saved;
 }
 export function nextRecommendedAction(item: CustomerTracking, th: boolean,invoices?:PaymentInvoice[],payments?:PaymentTransaction[]) {
   const stage = getJourneyStage(item,invoices,payments);
@@ -1009,9 +1032,9 @@ export function CustomerTrackingWorkspace(props: Props) {
   const totals = useMemo(() => ({
     all: props.trackings.length,
     action: props.trackings.filter((x) => !['closed', 'cancelled'].includes(getJourneyStage(x))).length,
-    due: props.trackings.filter((x) => x.nextActionDueDate && x.nextActionDueDate <= isoToday() && !['closed', 'cancelled'].includes(getJourneyStage(x))).length,
+    due: props.trackings.filter((x) => {const due=workflowDeadline(x,props.invoices,props.payments);return Boolean(due&&due<=isoToday());}).length,
     ready: props.trackings.filter((x) => ['ready_to_travel', 'traveling'].includes(getJourneyStage(x))).length,
-  }), [props.trackings]);
+  }), [props.trackings,props.invoices,props.payments]);
 
   const newTracking=()=>createBookingDraft(props);
   const trackingFromQuotation=(quotation:QuotationRecord)=>bookingFromQuotation(quotation,props,th);
@@ -1451,13 +1474,14 @@ export function CustomerTrackingWorkspace(props: Props) {
           const itemPayments = paymentsFor(item.id, props.payments);
           const paid = sumPayments(itemPayments);
           const remaining = Math.max(0, customerReceivableTotal(item, props.invoices) - paid);
-          const recommended = item.nextAction || nextRecommendedAction(item, th);
+          const recommended = nextRecommendedAction(item, th,props.invoices,props.payments);
+          const deadline=workflowDeadline(item,props.invoices,props.payments);
           const localDraft = readTrackingDraft(trackingDraftKey(item.id, false));
           const hasNewerLocalDraft = Boolean(localDraft && new Date(localDraft.savedAt).getTime() > new Date(item.updatedAt || item.createdAt || 0).getTime());
           return <article className="journey-card" key={item.id}>
             <div className="journey-card-customer"><span>{item.customerName?.[0]?.toUpperCase() || '?'}</span><div><b>{item.opportunityName || item.customerName || '-'}</b><small>{item.customerName}{item.leadSource ? ` · ${item.leadSource}` : ''}</small><em>{item.phone || item.email || '-'}</em></div></div>
             <div className="journey-card-stage"><div className="journey-stage-line"><span className={`journey-stage stage-${stageGroup[stage]}`}>{stageLabel(stage, th)}</span>{hasNewerLocalDraft && <span className="local-draft-badge"><FileCheck2/>Draft</span>}</div><small>{item.packageName || '-'} · {item.passengerCount + addedPassengerCount(item)} {th ? 'ท่าน' : 'pax'}</small><em>{item.travelStartDate ? formatDate(item.travelStartDate, language) : th ? 'ยังไม่กำหนดวันเดินทาง' : 'Travel date not set'}</em></div>
-            <div className="journey-card-action"><small>{th ? 'งานถัดไป' : 'Next action'}</small><b>{recommended}</b><em className={item.nextActionDueDate && item.nextActionDueDate <= isoToday() ? 'overdue' : ''}>{item.nextActionDueDate ? `${th ? 'ภายใน' : 'Due'} ${formatDate(item.nextActionDueDate, language)}` : th ? 'ยังไม่กำหนด Deadline' : 'No deadline'}</em></div>
+            <div className="journey-card-action"><small>{th ? 'งานถัดไป' : 'Next action'}</small><b>{recommended}</b><em className={deadline && deadline <= isoToday() ? 'overdue' : ''}>{deadline ? `${th ? 'ภายใน' : 'Due'} ${formatDate(deadline, language)}` : th ? 'ยังไม่กำหนด Deadline' : 'No deadline'}</em></div>
             <div className="journey-card-payment"><small>{th ? `แพ็กเกจรวม ${totalPackagePassengerCount(item)} ท่าน` : `Package total — ${totalPackagePassengerCount(item)} pax`}</small><b>{formatTHB(packageSalesTotal(item), language)}</b><em>{th ? `รับแล้ว ${formatTHB(paid, language)} · คงเหลือ ${formatTHB(remaining, language)}` : `Paid ${formatTHB(paid, language)} · Balance ${formatTHB(remaining, language)}`}</em><PaymentBadge status={paymentSummary(item, props.payments, props.invoices)} th={th}/></div>
             <div className="journey-card-actions"><button className="invoice-one" onClick={() => issueInvoice(item, 'deposit')}><ReceiptText/><span>{th ? 'Invoice 1' : 'Invoice 1'}</span></button><button className="invoice-two" onClick={() => issueInvoice(item, 'balance')}><FileText/><span>{th ? 'Invoice 2' : 'Invoice 2'}</span></button><button onClick={() => { setEditingIsNew(false); setEditing(item); }} title={th ? 'เปิดรายละเอียด' : 'Open details'}><Edit3/></button><button className="danger" onClick={() => window.confirm(th ? 'ยืนยันการลบรายการนี้?' : 'Delete this record?') && props.onDeleteTracking(item.id)}><Trash2/></button></div>
           </article>;

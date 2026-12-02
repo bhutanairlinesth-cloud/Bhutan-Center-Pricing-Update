@@ -128,7 +128,7 @@ export function UnifiedBackOfficeShell({ currentUser, settings, workspace, curre
     {open && <button className="unified-sidebar-overlay" onClick={() => setOpen(false)} aria-label="ปิดเมนู"/>}
 
     <section className="unified-workspace bo-workspace">
-      <header className="bo-topbar"><div className="bo-topbar-actions"><button type="button" className="bo-sidebar-toggle" onClick={()=>window.innerWidth<=860?setOpen(v=>!v):setCollapsed(v=>!v)} aria-label="เปิด/ปิดเมนู"><Menu size={16}/></button><span>Admin / <strong>{activeItem?.label || "Dashboard"}</strong></span></div><span title="STAGING" style={{fontSize:11,color:"#82776b"}}>STAGING</span></header>
+      <header className="bo-topbar"><div className="bo-topbar-actions"><button type="button" className="bo-sidebar-toggle" onClick={()=>window.innerWidth<=860?setOpen(v=>!v):setCollapsed(v=>!v)} aria-label="เปิด/ปิดเมนู"><Menu size={16}/></button><span>Admin / <strong>{activeItem?.label || "Dashboard"}</strong></span></div>{import.meta.env.VITE_BC_LIVE !== 'true' && <span title="STAGING" style={{fontSize:11,color:"#82776b"}}>STAGING</span>}</header>
       <header className="unified-mobile-topbar">
         <button onClick={() => setOpen(true)} aria-label="เปิดเมนู"><Menu/></button>
         <div><small>{activeItem?.detail || 'BACK OFFICE'}</small><strong>{activeItem?.label || 'ภาพรวมระบบ'}</strong></div>

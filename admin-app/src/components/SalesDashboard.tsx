@@ -146,6 +146,31 @@ function splitReceipt(amount:number, type:PaymentTransaction['type'], invoice?:P
   return result;
 }
 
+type ProfitReceipt = {destination:string;split:ReturnType<typeof splitReceipt>;amount:number;p:PaymentTransaction;invoice?:PaymentInvoice};
+function allocateClosedProfit(job:JobMetrics, rows:ProfitReceipt[]) {
+  const cents=(v:number)=>Math.round(v*100);
+  const total=cents(job.profit);
+  const zero={company:0,owner:0,unallocated:total/100};
+  if(!Number.isFinite(total)||job.sales<=0)return zero;
+  // This is an allocation for management reporting, not a legal ownership or cash-profit determination.
+  // Require matching net receipts to recognized revenue before attributing margin.
+  if(rows.some(r=>r.p.type==='refund'&&(!r.invoice||r.split.other!==0)))return zero;
+  const sum=(k:'ticket'|'packageNet')=>rows.reduce((n,r)=>n+r.split[k],0);
+  const ticket=sum('ticket'),pack=sum('packageNet');
+  const sales=cents(job.sales),air=cents(job.airfare),landOther=cents(job.land+job.otherCosts);
+  if(ticket<0||pack<0||Math.abs(ticket+pack-sales)>1||rows.some(r=>r.split.other!==0))return zero;
+  const ticketProfit=ticket-air,packageProfit=pack-landOther;
+  const share=(dest:string)=>{
+    const a=rows.filter(r=>r.destination===dest);
+    const t=a.reduce((n,r)=>n+r.split.ticket,0),p=a.reduce((n,r)=>n+r.split.packageNet,0);
+    // Negative bucket receipts or a cost with no matching revenue require manual allocation.
+    if(t<0||p<0||t>ticket||p>pack)return 0;
+    return Math.round((ticket>0?ticketProfit*t/ticket:0)+(pack>0?packageProfit*p/pack:0));
+  };
+  const company=share('company_transfer'),owner=share('owner_transfer');
+  return {company:company/100,owner:owner/100,unallocated:(total-company-owner)/100};
+}
+
 function yearOf(value: string) {
   if (!value) return 0;
   const year = Number(value.slice(0, 4));
@@ -219,7 +244,7 @@ export function SalesDashboard({ trackings, invoices, payments, onOpenTracking }
   // Cash accounts are determined only from verified payment destinations, not the invoice bank setting.
   const invoiceById=new Map(invoices.map(i=>[i.id,i]));
   const bookingById=new Map(trackings.map(t=>[t.id,t]));
-  const cashRows=payments.filter(p=>yearOf(p.paidAt)===year).map(p=>{
+  const allCashRows=payments.map(p=>{
     const booking=bookingById.get(p.trackingId);
     const kind=p.type==='ticket_deposit'?'deposit':p.type==='package_balance'?'balance':p.type==='full_payment'?'full':null;
     const candidates=kind?invoices.filter(i=>i.trackingId===p.trackingId&&i.installment===kind&&i.status!=='cancelled'):[];
@@ -232,6 +257,12 @@ export function SalesDashboard({ trackings, invoices, payments, onOpenTracking }
     // Unlinked package payments remain in the review bucket: VAT cannot be allocated reliably.
     return {p,invoice,booking,amount,destination,split};
   });
+  const cashRows=allCashRows.filter(r=>yearOf(r.p.paidAt)===year);
+  const closedProfitRows=closedThisYear.map(job=>({job,...allocateClosedProfit(job,allCashRows.filter(r=>r.p.trackingId===job.tracking.id))}));
+  const profitCompany=closedProfitRows.reduce((n,r)=>n+r.company,0);
+  const profitOwner=closedProfitRows.reduce((n,r)=>n+r.owner,0);
+  const profitUnallocated=closedProfitRows.reduce((n,r)=>n+r.unallocated,0);
+  const [showProfitDetails,setShowProfitDetails]=useState(false);
   const accountGroups=[
     {id:'company_transfer',label:th?'บัญชีบริษัท':'Company account'},
     {id:'owner_transfer',label:th?'บัญชีเจ้านาย':'Owner account'},
@@ -285,6 +316,16 @@ export function SalesDashboard({ trackings, invoices, payments, onOpenTracking }
   const unallocatedTicket=ticketRows.reduce((sum,r)=>sum+(r.unallocated??0),0);
   const missingFull=ticketRows.filter(r=>r.total===null).length;
   const [showTicketDetails,setShowTicketDetails]=useState(false);
+  const [basicRate,setBasicRate]=useState(3);
+  const [overrideRate,setOverrideRate]=useState(3);
+  const [commissionScope,setCommissionScope]=useState<'bhutan'|'all'>('bhutan');
+  const airlineName=(r:typeof ticketRows[number])=>r.batch?.airline||r.added?.airline||r.booking?.airline||'';
+  const commissionEligible=(r:typeof ticketRows[number])=>r.fare!==null&&r.source!=='missing'&&(commissionScope==='all'||/bhutan airlines|tashi air|^kb$|^kb\b|ภูฏานแอร์ไลน์/i.test(airlineName(r).trim()));
+  const commissionRows=ticketRows.filter(commissionEligible);
+  const commissionFare=commissionRows.reduce((n,r)=>n+(r.fare??0),0);
+  const commissionFor=(fare:number,rate:number)=>Math.round(fare*rate)/100;
+  const basicEstimated=commissionRows.reduce((n,r)=>n+Math.round(commissionFor(r.fare??0,basicRate)*100),0)/100;
+  const overrideEstimated=commissionRows.reduce((n,r)=>n+Math.round(commissionFor(r.fare??0,overrideRate)*100),0)/100;
 
   const months = (th ? MONTHS_TH : MONTHS_EN).map((label, index) => {
     const sold = soldThisYear.filter((item) => monthOf(item.saleDate) === index);
@@ -324,14 +365,38 @@ export function SalesDashboard({ trackings, invoices, payments, onOpenTracking }
     </section>
 
     <section className="dashboard-panel" style={{minWidth:0}}>
+      <div className="dashboard-panel-head"><div><span>{th?'กำไรงานปิดตามปีที่เลือก':'CLOSED-JOB PROFIT BY YEAR'}</span><h3>{th?'กำไรแยกบริษัท / เจ้านาย':'Company / owner profit allocation'}</h3><small>{th?'หลังหัก VAT และต้นทุนที่บันทึกแล้ว · ใช้ข้อมูลรับเงินจริงทุกปีของ Booking ที่ปิดในปีที่เลือก':'After VAT and recorded costs; uses all receipt dates for jobs closed in the selected year'}</small></div><Coins/></div>
+      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(155px,1fr))',gap:12,margin:'14px 0'}}>
+        {[[th?'กำไรบริษัท (จัดสรร)':'Company profit (allocated)',profitCompany],[th?'กำไรเจ้านาย (จัดสรร)':'Owner profit (allocated)',profitOwner],[th?'กำไรยังไม่จัดสรร':'Unallocated profit',profitUnallocated],[th?'TOTAL · กำไรรวมทั้งหมด':'TOTAL · Closed-job profit',closedProfit]].map(([label,value],index)=><article key={String(label)} style={{minWidth:0,padding:16,border:'1px solid #e6dccd',borderRadius:12,background:index===3?'#edf4ed':'#fffdf9'}}><small>{label}</small><div style={{fontSize:'clamp(19px,2vw,26px)',fontWeight:650,color:Number(value)<0?'#a23e32':'#315f50',overflowWrap:'anywhere',marginTop:8}}>{formatTHB(Number(value),language)}</div></article>)}
+      </div>
+      <p style={{fontSize:12,color:'#82776b'}}>{th?'ประมาณการจัดสรรกำไรตามสัดส่วนเงินรับก่อน VAT ที่ยืนยันบัญชีแล้ว แยกต้นทุนตั๋วและต้นทุนแพ็กเกจ ไม่ใช่กำไรตามบัญชีแยกนิติบุคคล หากยอดรับไม่ตรงกับยอดขาย หรือข้อมูลบัญชี/เงินคืนไม่ครบ ให้คงส่วนที่ไม่ทราบไว้ในยอดยังไม่จัดสรร ไม่ใช้บัญชีบน Invoice แทนบัญชีจริง':'Management allocation based on verified net receipts, separating airfare and package costs; not separate entity accounts. Unreconciled or unknown amounts remain unallocated.'}</p>
+      <button className="ghost-button" type="button" onClick={()=>setShowProfitDetails(v=>!v)}>{showProfitDetails?(th?'ซ่อนรายละเอียด':'Hide details'):(th?'ดูกำไรแยกรายลูกค้า':'View profit allocation by customer')}</button>
+      {showProfitDetails&&<div className="dashboard-table-scroll"><table className="dashboard-table"><thead><tr><th>{th?'ลูกค้า / ทริป':'Customer / trip'}</th><th>{th?'บริษัท':'Company'}</th><th>{th?'เจ้านาย':'Owner'}</th><th>{th?'ยังไม่จัดสรร':'Unallocated'}</th><th>Total</th></tr></thead><tbody>{closedProfitRows.map(r=><tr key={r.job.tracking.id}><td><b>{r.job.tracking.customerName}</b><small>{r.job.tracking.packageName}</small></td><td>{formatTHB(r.company,language)}</td><td>{formatTHB(r.owner,language)}</td><td>{formatTHB(r.unallocated,language)}</td><td><strong>{formatTHB(r.job.profit,language)}</strong></td></tr>)}</tbody></table></div>}
+    </section>
+    <section className="dashboard-panel" style={{minWidth:0}}>
       <div className="dashboard-panel-head"><div><span>{th?'ยอดขายตั๋วตามวันที่ออกใบแจ้งหนี้':'TICKET SALES BY INVOICE ISSUE DATE'}</span><h3>{th?'รายงานขายตั๋วเครื่องบิน · Fare / Tax / Total':'Air ticket sales · Fare / Tax / Total'}</h3><small>{th?'เฉพาะเอกสารที่ไม่ยกเลิก · รวม Invoice 1 ผู้เดินทางเพิ่ม และส่วนตั๋วใน Full Payment':'Non-cancelled invoices · including added travellers and ticket portion of full payment'}</small></div><Plane/></div>
       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(160px,1fr))',gap:12,margin:'14px 0'}}>
         {[[th?'Fare · ค่าโดยสาร':'Fare',fareSold],[th?'Tax · ภาษีสนามบิน':'Airport tax',taxSold],[th?'Total · ยอดขายตั๋วรวม':'Total ticket sales',totalTicketSold]].map(([label,value],index)=><article key={String(label)} style={{padding:16,border:'1px solid #e6dccd',borderRadius:12,background:index===2?'#f5ecdc':'#fffdf9'}}><small>{label}</small><div style={{fontSize:24,fontWeight:600,color:'#59483b',marginTop:8}}>{formatTHB(Number(value),language)}</div></article>)}
       </div>
       <div style={{fontSize:13,color:'#82776b'}}>{ticketRows.length} {th?'เอกสารตั๋ว / Full Payment':'ticket / full-payment documents'} · {th?'ยอดขายตามเอกสาร ไม่ใช่ยอดเงินรับจริง และรวมอยู่ในยอดขายแพ็กเกจแล้ว ไม่บวกซ้ำ':'Invoiced sales, not cash received; already included in package sales.'}</div>
       {(Math.abs(unallocatedTicket)>=0.01||ticketRows.some(r=>r.source==='missing'))&&<p style={{fontSize:12,color:'#a23e32'}}>{th?'ยอดที่ยังแยก Fare/Tax ไม่ได้หรือส่วนต่างจากเอกสาร':'Unallocated fare/tax or document difference'}: {formatTHB(unallocatedTicket,language)}{missingFull>0?' · '+missingFull+(th?' Full Payment ไม่มีข้อมูลตั๋วแยก จึงยังไม่รวมยอดขายตั๋ว':' full payments lack ticket details and are excluded'):''}</p>}
+      <div style={{borderTop:'1px solid #e6dccd',paddingTop:14,marginTop:14}}>
+        <h3 style={{fontSize:17,margin:'0 0 8px'}}>{th?'ค่าตอบแทนสายการบิน · Commission / Overriding':'Airline remuneration · Commission / Overriding'}</h3>
+        <div style={{display:'flex',flexWrap:'wrap',gap:12,alignItems:'end'}}>
+          <label className="field"><span>{th?'สายการบินที่คำนวณ':'Airline scope'}</span><select value={commissionScope} onChange={e=>setCommissionScope(e.target.value as 'bhutan'|'all')}><option value="bhutan">Bhutan Airlines / KB</option><option value="all">{th?'ทุกสายการบิน (ประมาณการ)':'All airlines (estimate)'}</option></select></label>
+          <label className="field" style={{maxWidth:150}}><span>Basic Commission %</span><input type="number" min="0" max="100" step=".1" value={basicRate} onChange={e=>setBasicRate(Math.min(100,Math.max(0,Number(e.target.value)||0)))}/></label>
+          <label className="field" style={{maxWidth:150}}><span>Overriding %</span><input type="number" min="0" max="100" step=".1" value={overrideRate} onChange={e=>setOverrideRate(Math.min(100,Math.max(0,Number(e.target.value)||0)))}/></label>
+        </div>
+        <div className="open-cash-grid" style={{marginTop:12}}>
+          <div><small>{th?'Fare ที่ใช้คำนวณ (ไม่รวม Tax)':'Eligible fare excluding tax'}</small><strong>{formatTHB(commissionFare,language)}</strong><small>{commissionRows.length} / {ticketRows.length} {th?'เอกสาร':'documents'}</small></div>
+          <div><small>Basic Commission {basicRate}% · {th?'คาดการณ์':'Estimated'}</small><strong>{formatTHB(basicEstimated,language)}</strong></div>
+          <div><small>Overriding {overrideRate}% · {th?'รอยืนยันสิทธิ์':'Conditional'}</small><strong>{formatTHB(overrideEstimated,language)}</strong></div>
+          <div><small>{th?'TOTAL · ค่าตอบแทนคาดการณ์':'TOTAL · Potential remuneration'}</small><strong>{formatTHB(basicEstimated+overrideEstimated,language)}</strong></div>
+        </div>
+        <p style={{fontSize:12,color:'#82776b'}}>{th?'ประมาณการจาก Fare ในใบแจ้งหนี้ที่ไม่ยกเลิกตามปีที่เลือก ไม่รวม Airport Tax ไม่ได้ยืนยันการออกตั๋ว การคืนตั๋ว หรือการรับค่าตอบแทนจริง อัตราและขอบเขตปรับเพื่อดูประมาณการเท่านั้น ไม่บันทึกลงข้อมูลลูกค้า และไม่นำมาบวกกำไรรวมงานปิดจนกว่าจะตรวจสัญญาและยอดรับจริง เพื่อป้องกันนับค่าคอมซ้ำ':'Estimates based on non-cancelled invoiced fare, excluding airport tax. Issuance, refunds and actual commission receipt are not confirmed. Rates are report-only and do not change records or closed-job profit.'}</p>
+      </div>
       <button type="button" className="ghost-button" style={{marginTop:12}} onClick={()=>setShowTicketDetails(v=>!v)}>{showTicketDetails?(th?'ซ่อนรายละเอียด':'Hide details'):(th?'ดูยอดขายตั๋วรายลูกค้า':'View ticket sales by customer')}</button>
-      {showTicketDetails&&<div className="dashboard-table-scroll" style={{marginTop:12}}><table className="dashboard-table"><thead><tr><th>{th?'ลูกค้า / ทริป':'Customer / trip'}</th><th>Invoice / PNR</th><th>{th?'สายการบิน / จำนวน':'Airline / pax'}</th><th>Fare</th><th>Tax</th><th>Total</th><th>{th?'แหล่งข้อมูล':'Source'}</th></tr></thead><tbody>{ticketRows.map(r=><tr key={r.i.id}><td><b>{r.booking?.customerName||'—'}</b><small>{r.booking?.packageName||''}</small><small>{r.booking?.travelStartDate?formatDate(r.booking.travelStartDate,language):''}</small></td><td>{r.i.invoiceNo}<small>{r.batch?.pnr||r.added?.pnr||r.booking?.flightPnr||'—'}</small><small>{formatDate(r.i.issueDate,language)}</small></td><td>{r.batch?.airline||r.added?.airline||r.booking?.airline||'—'}<small>{r.batch?.passengerCount??r.added?.passengerCount??r.booking?.passengerCount??'—'} {th?'ท่าน':'pax'}</small></td><td>{r.fare===null?'—':formatTHB(r.fare,language)}</td><td>{r.tax===null?'—':formatTHB(r.tax,language)}</td><td><strong>{r.total===null?'—':formatTHB(r.total,language)}</strong></td><td>{r.source==='snapshot'?(th?'ข้อมูลจากเอกสาร':'Invoice snapshot'):r.source==='matched_booking'?(th?'เทียบยอด Booking ตรงกัน':'Matched booking total'):(th?'รอตรวจข้อมูล':'Needs review')}{r.unallocated!==null&&Math.abs(r.unallocated)>=0.01&&<small>{th?'ส่วนต่าง ':'Difference '}{formatTHB(r.unallocated,language)}</small>}</td></tr>)}</tbody><tfoot><tr><th colSpan={3}>{th?'รวม':'Total'}</th><th>{formatTHB(fareSold,language)}</th><th>{formatTHB(taxSold,language)}</th><th>{formatTHB(totalTicketSold,language)}</th><th/></tr></tfoot></table></div>}
+      {showTicketDetails&&<div className="dashboard-table-scroll" style={{marginTop:12}}><table className="dashboard-table"><thead><tr><th>{th?'ลูกค้า / ทริป':'Customer / trip'}</th><th>Invoice / PNR</th><th>{th?'สายการบิน / จำนวน':'Airline / pax'}</th><th>Fare</th><th>Tax</th><th>Total</th><th>Basic {basicRate}%</th><th>ORC {overrideRate}%</th><th>{th?'แหล่งข้อมูล':'Source'}</th></tr></thead><tbody>{ticketRows.map(r=><tr key={r.i.id}><td><b>{r.booking?.customerName||'—'}</b><small>{r.booking?.packageName||''}</small><small>{r.booking?.travelStartDate?formatDate(r.booking.travelStartDate,language):''}</small></td><td>{r.i.invoiceNo}<small>{r.batch?.pnr||r.added?.pnr||r.booking?.flightPnr||'—'}</small><small>{formatDate(r.i.issueDate,language)}</small></td><td>{r.batch?.airline||r.added?.airline||r.booking?.airline||'—'}<small>{r.batch?.passengerCount??r.added?.passengerCount??r.booking?.passengerCount??'—'} {th?'ท่าน':'pax'}</small></td><td>{r.fare===null?'—':formatTHB(r.fare,language)}</td><td>{r.tax===null?'—':formatTHB(r.tax,language)}</td><td><strong>{r.total===null?'—':formatTHB(r.total,language)}</strong></td><td>{commissionEligible(r)?formatTHB(commissionFor(r.fare??0,basicRate),language):'—'}</td><td>{commissionEligible(r)?formatTHB(commissionFor(r.fare??0,overrideRate),language):'—'}</td><td>{r.source==='snapshot'?(th?'ข้อมูลจากเอกสาร':'Invoice snapshot'):r.source==='matched_booking'?(th?'เทียบยอด Booking ตรงกัน':'Matched booking total'):(th?'รอตรวจข้อมูล':'Needs review')}{r.unallocated!==null&&Math.abs(r.unallocated)>=0.01&&<small>{th?'ส่วนต่าง ':'Difference '}{formatTHB(r.unallocated,language)}</small>}</td></tr>)}</tbody><tfoot><tr><th colSpan={3}>{th?'รวม':'Total'}</th><th>{formatTHB(fareSold,language)}</th><th>{formatTHB(taxSold,language)}</th><th>{formatTHB(totalTicketSold,language)}</th><th>{formatTHB(basicEstimated,language)}</th><th>{formatTHB(overrideEstimated,language)}</th><th/></tr></tfoot></table></div>}
       <div style={{marginTop:14,paddingTop:12,borderTop:'1px solid #e6dccd'}}><small>{th?'ต้นทุนตั๋วตาม Booking ที่สร้างในปี (คนละฐานเวลากับยอดขายตาม Invoice)':'Recorded ticket costs by booking sale year (different date basis)'}</small><div style={{display:'flex',flexWrap:'wrap',gap:20,marginTop:8,fontSize:13}}><span>Fare: <b>{formatTHB(allFareCost,language)}</b></span><span>Tax: <b>{formatTHB(allTaxCost,language)}</b></span><span>Total: <b>{formatTHB(allAirfare,language)}</b></span></div></div>
     </section>
     <section className="dashboard-panel" style={{minWidth:0}}>

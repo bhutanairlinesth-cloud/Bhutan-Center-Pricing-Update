@@ -869,7 +869,8 @@ export function workflowDeadline(item:CustomerTracking,invoices:PaymentInvoice[]
   const action=(item.nextAction||'').trim();
   const currentAction=nextRecommendedAction(item,true,invoices,payments);
   const explicitOther=Boolean(action&&action!==currentAction&&!/ชำระ|รับเงิน|invoice|payment|collect|ค่าตั๋ว/i.test(action));
-  if(paidDeadline&&!pendingSameDay&&!explicitOther)return '';
+  if(pendingSameDay)return saved;
+  if(paidDeadline&&!explicitOther)return '';
  }
  if(normalTwoPaymentFlow(item)&&['first_payment_received','ticket_sent','land_payment_pending','land_paid','itinerary_sent','ready_to_travel','traveling','returned','feedback_requested','feedback_received'].includes(stage))return '';
  return saved;

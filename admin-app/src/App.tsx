@@ -251,6 +251,8 @@ function DesignerDashboard({user,trackings,quotations,invoices,payments,onNaviga
  return <div className="bo-list-page"><style>{'.bo-dash-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:24px}.bo-dash-stat{background:white;border:1px solid #e4e8e5;border-radius:22px;padding:24px;box-shadow:0 8px 24px #40332308}.bo-dash-stat span{display:block;color:#7f8983;font-size:13px}.bo-dash-stat strong{display:block;font-size:28px;color:#234438;margin-top:6px}.bo-dash-grid{display:grid;grid-template-columns:2fr 1fr;gap:20px;align-items:start;margin-bottom:16px}.bo-dash-head{font-size:16px;font-weight:500;margin:0 0 14px;padding-bottom:14px;border-bottom:1px solid #e6dccd}.bo-dash-row{display:block;background:none;border:0;color:inherit;text-align:left;width:100%;font-size:13px;padding:5px 0;cursor:pointer}.bo-dash-shortcuts{display:flex;gap:8px;flex-wrap:wrap}.bo-dash-shortcuts button,.bo-dash-shortcuts a{display:inline-flex;align-items:center;gap:8px;padding:9px 14px;border:1px solid #e6dccd;border-radius:8px;background:#fffdf9;color:#3b332a;font-size:13px;text-decoration:none}.bo-dash-shortcuts svg{width:17px;height:17px}@media(max-width:1000px){.bo-dash-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.bo-dash-grid{grid-template-columns:1fr}}'}</style><header className="bo-page-header"><div><h1 className="bo-page-title">Dashboard</h1><div style={{color:'#82776b',fontSize:14,marginTop:4}}>{user.name} · {user.role}</div></div></header><div className="bo-dash-stats">{[['กำลังติดตาม',active.length],['ส่ง QT แล้ว',trackings.filter(x=>x.status==='quote_sent').length],['ปิดการขาย',trackings.filter(x=>x.status==='won').length],['ใบเสนอราคา',quotations.length]].map(([label,n])=><article className="bo-dash-stat" key={label}><span>{label}</span><strong>{n}</strong></article>)}</div><div className="bo-dash-grid"><section className="bo-section-card"><h2 className="bo-dash-head">ทริปใกล้เดินทาง</h2>{upcoming.length?upcoming.map(x=><button className="bo-dash-row" key={x.id} onClick={()=>onBooking(x.id)}><span className="bo-mono">{x.sourceQuotationNo||'—'}</span> {x.customerName} · {boDate(x.travelStartDate)}</button>):<p>ไม่มีทริปที่กำหนดวันเดินทาง</p>}</section><section className="bo-section-card"><h2 className="bo-dash-head">งานที่ต้องทำ</h2>{tasks.length?tasks.map(x=><button type="button" className="bo-dash-row" key={x.item.id} onClick={()=>onBooking(x.item.id)}><strong>{x.item.customerName}</strong><div>{x.action}</div>{x.due&&<small style={{color:x.due<today?'#a23e32':x.due===today?'#875613':'#82776b'}}>{x.due<today?'เกินกำหนด ':x.due===today?'ครบกำหนดวันนี้ · ':'กำหนด '}{boDate(x.due)}</small>}</button>):<p>ไม่มีงานค้าง</p>}</section></div><section className="bo-section-card"><h2 className="bo-dash-head">เมนูลัด</h2><div className="bo-dash-shortcuts">{shortcuts.map(({label,path,Icon})=><button key={path} onClick={()=>onNavigate(path)}><Icon/>{label}</button>)}<a href="/" target="_blank" rel="noreferrer"><Globe2/>เปิดเว็บไซต์</a></div></section><section className="bo-section-card" style={{marginTop:16}}><h2 className="bo-dash-head">ผู้เดินทางปี {year+543}</h2><strong style={{fontSize:24,color:'#234438'}}>{pax} ท่าน</strong></section></div>
 }
 
+const STAGING_MODE = import.meta.env.VITE_BC_LIVE !== 'true';
+
 export default function App() {
   const { t } = useI18n();
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -335,7 +337,7 @@ export default function App() {
     if (showLoading) setLoading(true);
     setLoadError('');
     try {
-      if (!isSupabaseConfigured) throw new Error('Staging ต้องเชื่อมข้อมูล Supabase จริง ไม่อนุญาตข้อมูล Demo');
+      if (!isSupabaseConfigured) throw new Error('ไม่พบการตั้งค่าฐานข้อมูล Supabase จริง ไม่อนุญาตข้อมูล Demo');
       const [nextSettings, nextHotels, nextPackages, nextUsers, nextTrackings, nextInvoices, nextPayments, nextQuotations, nextTourPrograms, nextTourAttractions, nextTourFestivals] = await Promise.all([
         database.getSettings(), database.getHotels().catch(() => []), database.getPackages(), database.getUsers(), database.getTrackings(), database.getInvoices(), database.getPaymentTransactions(), database.getQuotations(), database.getTourPrograms(), database.getTourAttractions(), database.getTourFestivals(),
       ]);
@@ -426,6 +428,82 @@ export default function App() {
   }
 
 
+  async function run(action: () => Promise<void>, success = t('saved')) {
+    try { await action(); notify(success); }
+    catch (error: any) { notify(`${t('error')}: ${error?.message || 'Unknown error'}`, 'error'); throw error; }
+  }
+
+  const liveRefresh = async () => { await loadData(false); notify(t('refreshDone')); };
+  const liveSaveSettings = async (value: GlobalSettings) => run(async () => { await database.saveSettings(value); setSettings(await database.getSettings()); });
+  const liveUploadLogo = async (file: File): Promise<string> => {
+    try {
+      if (!settings) throw new Error('ไม่พบข้อมูลการตั้งค่า');
+      const url = await database.uploadBrandLogo(file);
+      const next = { ...settings, logoUrl: url };
+      await database.saveSettings(next);
+      setSettings(next);
+      window.localStorage.setItem(LOGO_CACHE_KEY, url);
+      notify('อัปเดตโลโก้เรียบร้อยแล้ว');
+      return url;
+    } catch (error: any) {
+      notify(`${t('error')}: ${error?.message || 'อัปโหลดโลโก้ไม่สำเร็จ'}`, 'error');
+      throw error;
+    }
+  };
+  const liveResetLogo = async (): Promise<void> => {
+    try {
+      if (!settings) return;
+      await database.deleteBrandLogo();
+      const next = { ...settings, logoUrl: '' };
+      await database.saveSettings(next);
+      setSettings(next);
+      window.localStorage.removeItem(LOGO_CACHE_KEY);
+      notify('เปลี่ยนกลับเป็นโลโก้เริ่มต้นแล้ว');
+    } catch (error: any) {
+      notify(`${t('error')}: ${error?.message || 'รีเซ็ตโลโก้ไม่สำเร็จ'}`, 'error');
+      throw error;
+    }
+  };
+
+  const liveSaveHotel = async (value: Hotel) => run(async () => { await database.saveHotel(value); setHotels(await database.getHotels()); });
+  const liveDeleteHotel = async (id: string) => run(async () => { await database.deleteHotel(id); setHotels(await database.getHotels()); }, t('deleted'));
+  const liveSavePackage = async (value: TourPackage) => run(async () => { await database.savePackage(value); setPackages(await database.getPackages()); });
+  const liveDeletePackage = async (id: string) => run(async () => { await database.deletePackage(id); setPackages(await database.getPackages()); }, t('deleted'));
+  const liveCreateUser = async (value: CreateSystemUserInput): Promise<User> => {
+    let created!: User;
+    await run(async () => { created = await database.createUser(value); setUsers(await database.getUsers()); }, 'เพิ่มผู้ใช้งานเรียบร้อยแล้ว');
+    return created;
+  };
+  const liveSaveUser = async (value: User) => run(async () => { await database.saveUser(value); setUsers(await database.getUsers()); });
+  const liveDeleteUser = async (id: string) => run(async () => { await database.deleteUser(id); setUsers(await database.getUsers()); }, t('deleted'));
+  const liveSaveTracking = async (value: CustomerTracking) => run(async () => { await database.saveTracking(value); setTrackings(await database.getTrackings()); });
+  const liveSaveQuotation = async (value: QuotationRecord) => run(async () => { await database.saveQuotation(value); setQuotations(await database.getQuotations()); }, 'บันทึกใบเสนอราคาเรียบร้อยแล้ว');
+  const liveDeleteQuotation = async (id: string) => run(async () => { await database.deleteQuotation(id); setQuotations(await database.getQuotations()); }, t('deleted'));
+  const liveSaveTourProgram = async (value: TourProgram) => run(async () => { await database.saveTourProgram(value); setTourPrograms(await database.getTourPrograms()); }, 'บันทึกโปรแกรมทัวร์เรียบร้อยแล้ว');
+  const liveSaveTourAttraction = async (value: TourAttraction) => run(async () => { await database.saveTourAttraction(value); setTourAttractions(await database.getTourAttractions()); }, 'บันทึกสถานที่เรียบร้อยแล้ว');
+  const liveDeleteTourAttraction = async (id: string) => run(async () => { await database.deleteTourAttraction(id); setTourAttractions(await database.getTourAttractions()); }, t('deleted'));
+  const liveSaveTourFestival = async (value: TourFestival) => run(async () => { await database.saveTourFestival(value); setTourFestivals(await database.getTourFestivals()); }, 'บันทึกเทศกาลเรียบร้อยแล้ว');
+  const liveDeleteTourFestival = async (id: string) => run(async () => { await database.deleteTourFestival(id); setTourFestivals(await database.getTourFestivals()); }, t('deleted'));
+  const liveDeleteTourProgram = async (id: string) => run(async () => { await database.deleteTourProgram(id); setTourPrograms(await database.getTourPrograms()); }, t('deleted'));
+  const liveDeleteTracking = async (id: string) => run(async () => { await database.deleteTracking(id); setTrackings(await database.getTrackings()); setInvoices(await database.getInvoices()); setPayments(await database.getPaymentTransactions()); }, t('deleted'));
+  const liveSaveInvoice = async (value: PaymentInvoice) => run(async () => { await database.saveInvoice(value); setInvoices(await database.getInvoices()); });
+  const liveDeleteInvoice = async (id: string) => run(async () => { await database.deleteInvoice(id); setInvoices(await database.getInvoices()); }, t('deleted'));
+  const liveSavePayment = async (value: PaymentTransaction) => run(async () => { await database.savePaymentTransaction(value); setPayments(await database.getPaymentTransactions()); });
+  const liveDeletePayment = async (id: string) => run(async () => { await database.deletePaymentTransaction(id); setPayments(await database.getPaymentTransactions()); }, t('deleted'));
+  const liveUploadPaymentSlip = async (trackingId: string, paymentId: string, file: File) => {
+    try { return await database.uploadPaymentSlip(trackingId, paymentId, file); }
+    catch (error: any) { notify(`${t('error')}: ${error?.message || 'อัปโหลดสลิปไม่สำเร็จ'}`, 'error'); throw error; }
+  };
+  const liveGetPaymentSlipUrl = async (path: string) => {
+    try { return await database.getPaymentSlipUrl(path); }
+    catch (error: any) { notify(`${t('error')}: ${error?.message || 'เปิดสลิปไม่สำเร็จ'}`, 'error'); throw error; }
+  };
+  const liveDeletePaymentSlip = async (path: string) => {
+    try { await database.deletePaymentSlip(path); }
+    catch (error: any) { notify(`${t('error')}: ${error?.message || 'ลบสลิปไม่สำเร็จ'}`, 'error'); throw error; }
+  };
+
+
   // Staging working copy: no production database mutations.
   const [simulationDirty,setSimulationDirty] = useState(false);
   const [testSlips] = useState(()=>new Map<string,File>());
@@ -441,7 +519,7 @@ export default function App() {
   function remove<T extends {id:string}>(set:React.Dispatch<React.SetStateAction<T[]>>,id:string) {
     set(items=>items.filter(x=>x.id!==id)); changed('ลบจากชุดทดลองเท่านั้น');
   }
-  const refresh = async () => {
+  const refresh = async () => {if(!STAGING_MODE){return liveRefresh();}
     if(refreshLock.current)return;
     if(!window.confirm('โหลดข้อมูลจริงใหม่ และทิ้งฟอร์ม / Draft / รายการทดลองที่ยังไม่ได้เก็บทั้งหมด?'))return;
     refreshLock.current=true;setRefreshing(true);
@@ -450,46 +528,46 @@ export default function App() {
       clearStagingTrackingDrafts();testSlips.clear();setSavedDocument(null);setReviewTarget(null);setSimulationDirty(false);delete document.documentElement.dataset.stagingDirty;setDataRevision(v=>v+1);notify('โหลดข้อมูลจริงใหม่แล้ว');
     }finally{refreshLock.current=false;setRefreshing(false);}
   };
-  const saveSettings=async(value:GlobalSettings)=>{setSettings(value);changed();};
-  const uploadLogo=async(file:File):Promise<string>=>{
+  const saveSettings=async(value:GlobalSettings)=>{if(!STAGING_MODE){return liveSaveSettings(value);}setSettings(value);changed();};
+  const uploadLogo=async(file:File):Promise<string>=>{if(!STAGING_MODE){return liveUploadLogo(file);}
     if(!/^image\/(png|jpeg|webp)$/.test(file.type)||file.size>2*1024*1024)throw Error('รองรับ PNG/JPG/WEBP ไม่เกิน 2 MB');
     const url=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result));reader.onerror=()=>reject(new Error('อ่านไฟล์ไม่สำเร็จ'));reader.readAsDataURL(file);});
     setSettings(prev=>prev?{...prev,logoUrl:url}:prev);changed('ทดลองอัปโหลดโลโก้');return url;
   };
-  const resetLogo=async()=>{setSettings(prev=>prev?{...prev,logoUrl:''}:prev);changed();};
-  const saveHotel=async(value:Hotel)=>upsert(setHotels,value);
-  const deleteHotel=async(id:string)=>remove(setHotels,id);
-  const savePackage=async(value:TourPackage)=>upsert(setPackages,value);
-  const deletePackage=async(id:string)=>remove(setPackages,id);
-  const createUser=async(value:CreateSystemUserInput):Promise<User>=>{
+  const resetLogo=async()=>{if(!STAGING_MODE){return liveResetLogo();}setSettings(prev=>prev?{...prev,logoUrl:''}:prev);changed();};
+  const saveHotel=async(value:Hotel)=>{if(!STAGING_MODE){return liveSaveHotel(value);}return upsert(setHotels,value);};
+  const deleteHotel=async(id:string)=>{if(!STAGING_MODE){return liveDeleteHotel(id);}return remove(setHotels,id);};
+  const savePackage=async(value:TourPackage)=>{if(!STAGING_MODE){return liveSavePackage(value);}return upsert(setPackages,value);};
+  const deletePackage=async(id:string)=>{if(!STAGING_MODE){return liveDeletePackage(id);}return remove(setPackages,id);};
+  const createUser=async(value:CreateSystemUserInput):Promise<User>=>{if(!STAGING_MODE){return liveCreateUser(value);}
     if(users.some(u=>u.email.toLowerCase()===value.email.toLowerCase()))throw Error('อีเมลซ้ำ');
     const created:User={id:'test-'+crypto.randomUUID(),name:value.name,email:value.email,role:value.role,createdAt:new Date().toISOString()};
     upsert(setUsers,created);return created;
   };
-  const saveUser=async(value:User)=>upsert(setUsers,value);
-  const deleteUser=async(id:string)=>remove(setUsers,id);
-  const saveTracking=async(value:CustomerTracking)=>upsert(setTrackings,value);
-  const deleteTracking=async(id:string)=>{remove(setTrackings,id);setInvoices(rows=>rows.filter(i=>i.trackingId!==id));setPayments(rows=>rows.filter(p=>p.trackingId!==id));};
-  const saveQuotation=async(value:QuotationRecord)=>upsert(setQuotations,value);
-  const deleteQuotation=async(id:string)=>remove(setQuotations,id);
-  const saveTourProgram=async(value:TourProgram)=>upsert(setTourPrograms,value);
-  const deleteTourProgram=async(id:string)=>remove(setTourPrograms,id);
-  const saveTourAttraction=async(value:TourAttraction)=>upsert(setTourAttractions,value);
-  const deleteTourAttraction=async(id:string)=>remove(setTourAttractions,id);
-  const saveTourFestival=async(value:TourFestival)=>upsert(setTourFestivals,value);
-  const deleteTourFestival=async(id:string)=>remove(setTourFestivals,id);
-  const saveInvoice=async(value:PaymentInvoice)=>upsert(setInvoices,value);
-  const deleteInvoice=async(id:string)=>remove(setInvoices,id);
-  const savePayment=async(value:PaymentTransaction)=>upsert(setPayments,value);
-  const deletePayment=async(id:string)=>remove(setPayments,id);
-  const uploadPaymentSlip=async(trackingId:string,paymentId:string,file:File)=>{
+  const saveUser=async(value:User)=>{if(!STAGING_MODE){return liveSaveUser(value);}return upsert(setUsers,value);};
+  const deleteUser=async(id:string)=>{if(!STAGING_MODE){return liveDeleteUser(id);}return remove(setUsers,id);};
+  const saveTracking=async(value:CustomerTracking)=>{if(!STAGING_MODE){return liveSaveTracking(value);}return upsert(setTrackings,value);};
+  const deleteTracking=async(id:string)=>{if(!STAGING_MODE){return liveDeleteTracking(id);}remove(setTrackings,id);setInvoices(rows=>rows.filter(i=>i.trackingId!==id));setPayments(rows=>rows.filter(p=>p.trackingId!==id));};
+  const saveQuotation=async(value:QuotationRecord)=>{if(!STAGING_MODE){return liveSaveQuotation(value);}return upsert(setQuotations,value);};
+  const deleteQuotation=async(id:string)=>{if(!STAGING_MODE){return liveDeleteQuotation(id);}return remove(setQuotations,id);};
+  const saveTourProgram=async(value:TourProgram)=>{if(!STAGING_MODE){return liveSaveTourProgram(value);}return upsert(setTourPrograms,value);};
+  const deleteTourProgram=async(id:string)=>{if(!STAGING_MODE){return liveDeleteTourProgram(id);}return remove(setTourPrograms,id);};
+  const saveTourAttraction=async(value:TourAttraction)=>{if(!STAGING_MODE){return liveSaveTourAttraction(value);}return upsert(setTourAttractions,value);};
+  const deleteTourAttraction=async(id:string)=>{if(!STAGING_MODE){return liveDeleteTourAttraction(id);}return remove(setTourAttractions,id);};
+  const saveTourFestival=async(value:TourFestival)=>{if(!STAGING_MODE){return liveSaveTourFestival(value);}return upsert(setTourFestivals,value);};
+  const deleteTourFestival=async(id:string)=>{if(!STAGING_MODE){return liveDeleteTourFestival(id);}return remove(setTourFestivals,id);};
+  const saveInvoice=async(value:PaymentInvoice)=>{if(!STAGING_MODE){return liveSaveInvoice(value);}return upsert(setInvoices,value);};
+  const deleteInvoice=async(id:string)=>{if(!STAGING_MODE){return liveDeleteInvoice(id);}return remove(setInvoices,id);};
+  const savePayment=async(value:PaymentTransaction)=>{if(!STAGING_MODE){return liveSavePayment(value);}return upsert(setPayments,value);};
+  const deletePayment=async(id:string)=>{if(!STAGING_MODE){return liveDeletePayment(id);}return remove(setPayments,id);};
+  const uploadPaymentSlip=async(trackingId:string,paymentId:string,file:File)=>{if(!STAGING_MODE){return liveUploadPaymentSlip(trackingId,paymentId,file);}
     const path='staging-local/'+trackingId+'/'+paymentId+'/'+crypto.randomUUID();testSlips.set(path,file);changed('ทดลองแนบสลิป');return {path,fileName:file.name,mimeType:file.type,size:file.size};
   };
-  const getPaymentSlipUrl=async(path:string)=>{
+  const getPaymentSlipUrl=async(path:string)=>{if(!STAGING_MODE){return liveGetPaymentSlipUrl(path);}
     if(path.startsWith('staging-local/')){const file=testSlips.get(path);if(!file)throw Error('ไม่พบไฟล์ในชุดทดลอง');return URL.createObjectURL(file);}
     return database.getPaymentSlipUrl(path);
   };
-  const deletePaymentSlip=async(path:string)=>{testSlips.delete(path);changed('ลบสลิปในชุดทดลองเท่านั้น');};
+  const deletePaymentSlip=async(path:string)=>{if(!STAGING_MODE){return liveDeletePaymentSlip(path);}testSlips.delete(path);changed('ลบสลิปในชุดทดลองเท่านั้น');};
 
   async function startBookingFromQuote(quote:QuotationRecord) {
     if(!currentUser||!settings||convertingQuote.current)return;
@@ -506,8 +584,9 @@ export default function App() {
     } finally {convertingQuote.current=false;}
   }
 
-  if (!isSupabaseConfigured) return <div style={{padding:32}}>STAGING — ไม่พบการตั้งค่าฐานข้อมูลจริง จึงไม่เปิดข้อมูล Demo</div>;
-  if (loadError) return <div style={{padding:32}}><h2>STAGING — โหลดข้อมูลไม่สำเร็จ</h2><p>{loadError}</p><button onClick={()=>void loadData()}>ลองอีกครั้ง</button><button onClick={()=>{setLoadError('');void logout()}}>ออกจากระบบ</button></div>;
+  if (STAGING_MODE && typeof window !== 'undefined' && window.location.hostname === 'bhutan-center-pricing-update.vercel.app') return <div style={{padding:32}}>การตั้งค่า Production ไม่ถูกต้อง ระบบระงับการใช้งานเพื่อป้องกันการบันทึกข้อมูลผิดพลาด</div>;
+  if (!isSupabaseConfigured) return <div style={{padding:32}}>ไม่พบการตั้งค่าฐานข้อมูลจริง จึงไม่เปิดข้อมูล Demo</div>;
+  if (loadError) return <div style={{padding:32}}><h2>โหลดข้อมูลไม่สำเร็จ</h2><p>{loadError}</p><button onClick={()=>void loadData()}>ลองอีกครั้ง</button><button onClick={()=>{setLoadError('');void logout()}}>ออกจากระบบ</button></div>;
   if (loading || (currentUser && !settings)) {
     return <div className="app-loading"><RefreshCw/><strong>{t('loading')}</strong><span>Bhutan Center Pricing</span></div>;
   }
@@ -515,20 +594,20 @@ export default function App() {
   return <>
     {!currentUser && <Login users={users} onSuccess={loginSuccess}/>} 
     {currentUser && settings && <UnifiedBackOfficeShell key={dataRevision} currentUser={currentUser} settings={settings} workspace={workspace} currentPath={currentPath} onNavigate={(next, path) => {setReviewTarget(null);setReviewMode(false);navigateWorkspace(next,path)}} onLogout={logout}>
-      <div style={{padding:'4px 20px',fontSize:11,background:'#f5ead2',color:'#654c15',fontWeight:700,display:'flex',flexWrap:'wrap',gap:10,alignItems:'center'}}>STAGING · ข้อมูลจริง / ทดลองชั่วคราว {simulationDirty && ' · มีข้อมูลทดลอง'} <button type="button" disabled={refreshing} onClick={()=>void refresh()}>{refreshing?'กำลังโหลดข้อมูล':'คืนค่าข้อมูลจริง'}</button></div>
+      {STAGING_MODE &&       <div style={{padding:'4px 20px',fontSize:11,background:'#f5ead2',color:'#654c15',fontWeight:700,display:'flex',flexWrap:'wrap',gap:10,alignItems:'center'}}>STAGING · ข้อมูลจริง / ทดลองชั่วคราว {simulationDirty && ' · มีข้อมูลทดลอง'} <button type="button" disabled={refreshing} onClick={()=>void refresh()}>{refreshing?'กำลังโหลดข้อมูล':'คืนค่าข้อมูลจริง'}</button></div>}
       {workspace === 'dashboard' && moduleTab==='payments' && <PaymentReviewCenter trackings={trackings} invoices={invoices} payments={payments} settings={settings} currentUser={currentUser} onSavePayment={savePayment} onSaveInvoice={saveInvoice} onSaveTracking={saveTracking} onGetSlip={getPaymentSlipUrl} onOpenBooking={id=>navigateWorkspace('tracking','/admin/payments/'+encodeURIComponent(id))}/>}
       {workspace === 'dashboard' && moduleTab!=='payments' && (reviewMode || moduleTab) && <ReviewHub collection={{settings,currentUser,onSavePayment:savePayment,onSaveInvoice:saveInvoice,onSaveTracking:saveTracking,onUploadPaymentSlip:uploadPaymentSlip}} key={moduleTab || 'all'} initialTab={moduleTab || 'bookings'} trackings={trackings} invoices={invoices} payments={payments} quotations={quotations} onRefresh={()=>void refresh()} onCreate={()=>navigateWorkspace(moduleTab==='quotations'?'front':'tracking',moduleTab==='quotations'?'/admin/quotations/new':'/admin/bookings/new')} onAgentRate={()=>navigateWorkspace('front','/admin/quotations/agent-rate')} onOpen={row=>{if(row.quotationId||row.receiptPaymentId){setSavedDocument(row);return;}if(row.invoiceId){navigateWorkspace('tracking','/admin/invoices/'+encodeURIComponent(row.invoiceId));return;}if(moduleTab==='payments'){navigateWorkspace('tracking','/admin/payments/'+encodeURIComponent(row.id));return;}if(row.trackingId)navigateWorkspace('tracking','/admin/bookings/'+encodeURIComponent(row.trackingId));}}/>}
       {workspace === 'dashboard' && !reviewMode && !moduleTab && <DesignerDashboard user={currentUser} trackings={trackings} quotations={quotations} invoices={invoices} payments={payments} onNavigate={path=>navigateWorkspace(workspaceFromPath(path),path)} onBooking={id=>navigateWorkspace('tracking','/admin/bookings/'+encodeURIComponent(id))}/>} 
       {workspace === 'front' && <FrontOffice key={currentPath} embedded initialAgentRate={currentPath.endsWith('/agent-rate')} onReturnToQuotations={()=>navigateWorkspace('dashboard','/admin/quotations')} settings={settings} packages={packages} currentUser={currentUser} onSaveQuotation={saveQuotation} onOpenDashboard={() => navigateWorkspace('dashboard')} onOpenTracking={() => navigateWorkspace('tracking')} onOpenAdmin={() => navigateWorkspace('admin')} onLogout={logout}/>} 
       {workspace === 'tourProgram' && <TourProgramBuilder currentUser={currentUser} trackings={trackings} programs={tourPrograms} attractions={tourAttractions} festivals={tourFestivals} onSave={saveTourProgram} onDelete={deleteTourProgram} onSaveAttraction={saveTourAttraction} onDeleteAttraction={deleteTourAttraction} onSaveFestival={saveTourFestival} onDeleteFestival={deleteTourFestival}/>} 
-      {workspace === 'tracking' && detailRoute && detailId!=='new' && (detailRoute[1]==='bookings'?!trackings.some(t=>t.id===detailId):detailRoute[1]==='payments'?!paymentRoute||!trackings.some(t=>t.id===paymentRoute.trackingId):!invoices.some(i=>i.id===detailId&&trackings.some(t=>t.id===i.trackingId))) ? <section className="bo-list-page"><h1>ไม่พบรายการที่ต้องการ</h1><p>รายการอาจถูกลบหรือเป็นข้อมูลทดลองที่หมดอายุแล้ว</p><button type="button" className="bo-primary-btn" onClick={()=>navigateWorkspace('dashboard','/admin/'+detailRoute[1])}>กลับหน้ารายการ</button></section> : workspace === 'tracking' && <CustomerTrackingWorkspace key={currentPath} initialNewBooking={currentPath==='/admin/bookings/new'} initialTrackingId={trackingRouteId} initialInvoiceId={invoiceRouteId} initialPaymentTab={Boolean(paymentRoute)} initialPaymentId={paymentRoute?.id} onBookingBack={()=>navigateWorkspace('dashboard',detailRoute?.[1]==='payments'?'/admin/payments':'/admin/bookings')} onInvoiceBack={invoiceRouteId?()=>navigateWorkspace('dashboard','/admin/invoices'):undefined} settings={settings} packages={packages} users={users} currentUser={currentUser} trackings={trackings} invoices={invoices} payments={payments} quotations={quotations} onSaveQuotation={saveQuotation} onDeleteQuotation={deleteQuotation} onBack={() => navigateWorkspace('dashboard')} onOpenAdmin={() => navigateWorkspace('admin')} onLogout={logout} onSaveTracking={saveTracking} onDeleteTracking={deleteTracking} onSaveInvoice={saveInvoice} onDeleteInvoice={deleteInvoice} onSavePayment={savePayment} onDeletePayment={deletePayment} onUploadPaymentSlip={uploadPaymentSlip} onGetPaymentSlipUrl={getPaymentSlipUrl} onDeletePaymentSlip={deletePaymentSlip}/>} 
+      {workspace === 'tracking' && detailRoute && detailId!=='new' && (detailRoute[1]==='bookings'?!trackings.some(t=>t.id===detailId):detailRoute[1]==='payments'?!paymentRoute||!trackings.some(t=>t.id===paymentRoute.trackingId):!invoices.some(i=>i.id===detailId&&trackings.some(t=>t.id===i.trackingId))) ? <section className="bo-list-page"><h1>ไม่พบรายการที่ต้องการ</h1><p>รายการอาจถูกลบหรือไม่สามารถเข้าถึงได้</p><button type="button" className="bo-primary-btn" onClick={()=>navigateWorkspace('dashboard','/admin/'+detailRoute[1])}>กลับหน้ารายการ</button></section> : workspace === 'tracking' && <CustomerTrackingWorkspace key={currentPath} initialNewBooking={currentPath==='/admin/bookings/new'} initialTrackingId={trackingRouteId} initialInvoiceId={invoiceRouteId} initialPaymentTab={Boolean(paymentRoute)} initialPaymentId={paymentRoute?.id} onBookingBack={()=>navigateWorkspace('dashboard',detailRoute?.[1]==='payments'?'/admin/payments':'/admin/bookings')} onInvoiceBack={invoiceRouteId?()=>navigateWorkspace('dashboard','/admin/invoices'):undefined} settings={settings} packages={packages} users={users} currentUser={currentUser} trackings={trackings} invoices={invoices} payments={payments} quotations={quotations} onSaveQuotation={saveQuotation} onDeleteQuotation={deleteQuotation} onBack={() => navigateWorkspace('dashboard')} onOpenAdmin={() => navigateWorkspace('admin')} onLogout={logout} onSaveTracking={saveTracking} onDeleteTracking={deleteTracking} onSaveInvoice={saveInvoice} onDeleteInvoice={deleteInvoice} onSavePayment={savePayment} onDeletePayment={deletePayment} onUploadPaymentSlip={uploadPaymentSlip} onGetPaymentSlipUrl={getPaymentSlipUrl} onDeletePaymentSlip={deletePaymentSlip}/>} 
       {workspace === 'admin' && currentUser.role === 'admin' && <Admin
         key={currentPath} embedded settings={settings} hotels={hotels} packages={packages} users={users} trackings={trackings} invoices={invoices} payments={payments} currentUser={currentUser} mode={database.mode}
         onBack={() => navigateWorkspace('dashboard')} onOpenTracking={() => navigateWorkspace('tracking')} onLogout={logout} onRefresh={refresh}
         onSaveSettings={saveSettings} onUploadLogo={uploadLogo} onResetLogo={resetLogo} onSaveHotel={saveHotel} onDeleteHotel={deleteHotel}
         onSavePackage={savePackage} onDeletePackage={deletePackage} onCreateUser={createUser} onSaveUser={saveUser} onDeleteUser={deleteUser}
       />}
-      {workspace === 'growth' && <GrowthWorkspace currentPath={currentPath} onNavigateTab={path=>navigateWorkspace('growth',path)} staging={true} currentUser={currentUser} packages={packages} trackings={trackings} quotations={quotations} onBack={() => navigateWorkspace('dashboard')} onLogout={logout}/>}
+      {workspace === 'growth' && <GrowthWorkspace currentPath={currentPath} onNavigateTab={path=>navigateWorkspace('growth',path)} staging={STAGING_MODE} currentUser={currentUser} packages={packages} trackings={trackings} quotations={quotations} onBack={() => navigateWorkspace('dashboard')} onLogout={logout}/>}
       
     </UnifiedBackOfficeShell>}
     {currentUser && settings && archivedQuote && <QuotationPreview open={true} onClose={()=>setSavedDocument(null)} result={archivedQuote.pricingResult} customer={{name:archivedQuote.customerName,phone:archivedQuote.phone,email:archivedQuote.email,invoiceAddress:archivedQuote.invoiceAddress,note:archivedQuote.note}} currentUser={{...currentUser,name:archivedQuote.createdByName || currentUser.name}} quotationNo={archivedQuote.quotationNo} issuedAt={archivedQuote.createdAt} onStartBooking={()=>void startBookingFromQuote(archivedQuote)} bookingActionLabel={archivedQuote.convertedTrackingId||trackings.some(t=>t.sourceQuotationId===archivedQuote.id)?'เปิดการจอง':'ยืนยันราคา → สร้างการจอง'} bookingActionDisabled={archivedQuote.status==='lost'}/>}

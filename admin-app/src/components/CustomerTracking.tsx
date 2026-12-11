@@ -1577,6 +1577,30 @@ function NormalInvoiceStep({invoice,kind,amount,paid,deadline,onDeadline,onIssue
  </section>;
 }
 
+function BalanceDeadlineEditor({invoice,tracking,received,dirty,language,onChange}:{invoice:PaymentInvoice;tracking:CustomerTracking;received:number;dirty:boolean;language:'th'|'en';onChange:(date:string,reason:string)=>Promise<void>}){
+  const th=language==='th';
+  const [open,setOpen]=useState(false),[date,setDate]=useState(''),[reason,setReason]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const lock=React.useRef(false);
+  const eligible=invoice.installment==='balance'&&invoice.status!=='paid'&&invoice.status!=='cancelled'&&invoice.amount>0&&received<invoice.amount-0.01&&!tracking.closedAt&&tracking.status!=='completed'&&tracking.status!=='lost';
+  const valid=validNewDeadline(date)&&new Date(date+'T00:00:00Z').toISOString().slice(0,10)===date&&(date!==invoice.dueDate||tracking.balanceDueDate!==date)&&reason.trim().length>0;
+  if(!eligible)return null;
+  async function save(){
+    if(lock.current||dirty||!valid||!eligible)return;
+    lock.current=true;setBusy(true);setError('');
+    try{await onChange(date,reason.trim());setOpen(false);setReason('');}
+    catch(e){setError(e instanceof Error?e.message:(th?'บันทึกไม่สำเร็จ กรุณาตรวจสอบและลองอีกครั้ง':'Unable to save. Please check and retry.'));}
+    finally{lock.current=false;setBusy(false);}
+  }
+  return <div style={{display:'grid',gap:10,marginTop:12,padding:12,border:'1px solid #e6dccd',borderRadius:8,background:'#faf8f3',minWidth:0}}>
+    <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,flexWrap:'wrap'}}><div><small>{th?'กำหนดชำระ Invoice 2 ปัจจุบัน':'Current Invoice 2 deadline'}</small><div><b>{invoice.dueDate?formatDate(invoice.dueDate,language):'—'}</b></div></div>{!open&&<button type="button" className="secondary-button" onClick={()=>{setDate(invoice.dueDate&&invoice.dueDate>=isoToday()?invoice.dueDate:isoToday());setReason('');setError('');setOpen(true)}}>{th?'แก้ไขกำหนดชำระ':'Edit payment deadline'}</button>}</div>
+    {open&&<><label className="field"><span>{th?'กำหนดชำระใหม่':'New payment deadline'}</span><input type="date" min={isoToday()} value={date} disabled={busy} onChange={e=>setDate(e.target.value)}/></label><label className="field"><span>{th?'เหตุผลที่แก้ไข (บันทึกภายใน)':'Reason (internal record)'}</span><textarea rows={2} maxLength={500} disabled={busy} value={reason} onChange={e=>setReason(e.target.value)} placeholder={th?'เช่น รอวีซ่าจากภูฏาน':'e.g. Awaiting visa from Bhutan'}/></label>
+    <small>{th?'ใช้เลข Invoice และยอดเงินเดิม ไม่เปลี่ยน VAT หรือยอดรับชำระ กรุณาส่ง Invoice ฉบับปรับวันที่ให้ลูกค้าอีกครั้ง':'Keeps invoice number, amount, VAT and receipts. Resend the updated invoice to the customer.'}</small>
+    {dirty&&<small style={{color:'#875613'}}>{th?'กรุณาบันทึกการแก้ไขข้อมูลลูกค้าที่ยังค้างก่อนเปลี่ยนกำหนดชำระ':'Save other booking changes before editing the deadline.'}</small>}
+    {error&&<small role="alert" style={{color:'#a23e32'}}>{error}</small>}
+    <div style={{display:'flex',gap:8,flexWrap:'wrap'}}><button type="button" className="primary-button" disabled={!valid||dirty||busy} onClick={()=>void save()}>{busy?(th?'กำลังบันทึก…':'Saving…'):(th?'บันทึกกำหนดใหม่':'Save deadline')}</button><button type="button" className="secondary-button" disabled={busy} onClick={()=>setOpen(false)}>{th?'ยกเลิก':'Cancel'}</button></div></>}
+  </div>;
+}
+
 function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNewRecord, settings, packages, users, currentUser, payments, invoices, acknowledgementInvoices, allInvoices, onClose, onSave, onSavePayment, onDeletePayment, onSaveInvoice, onIssueInvoice, onCreateSupplementalInvoice, onCreateTravelerAddition, onOpenInvoice, onDeleteSupplementalInvoice, onUploadPaymentSlip, onGetPaymentSlipUrl, onDeletePaymentSlip }: {
   initialPaymentId?:string; initialPaymentTab?: boolean; open: boolean; item: CustomerTracking | null; isNewRecord: boolean; settings: GlobalSettings; packages: TourPackage[]; users: User[]; currentUser: User; payments: PaymentTransaction[]; invoices: PaymentInvoice[]; acknowledgementInvoices: PaymentInvoice[]; allInvoices: PaymentInvoice[];
   onClose: () => void; onSave: (item: CustomerTracking) => Promise<void>; onSavePayment: (item: PaymentTransaction) => Promise<void>; onDeletePayment: (id: string) => Promise<void>; onSaveInvoice: (item: PaymentInvoice) => Promise<void>;
@@ -1917,7 +1941,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
   }
 
   function syncDates(start: string, packageNights = selectedPackage?.nights || 0) {
-    setForm((current) => current ? ({ ...current, travelStartDate: start, travelEndDate: start ? addDays(start, packageNights) : '', balanceDueDate: normalTwoPaymentFlow(current)?current.balanceDueDate:(start ? minusOneMonth(start) : '') }) : current);
+    setForm((current) => current ? ({ ...current, travelStartDate: start, travelEndDate: start ? addDays(start, packageNights) : '', balanceDueDate: primaryInvoice(current,invoices,'balance')?.dueDate??(normalTwoPaymentFlow(current)?current.balanceDueDate:(start ? minusOneMonth(start) : '')) }) : current);
   }
   function syncPackage(id: string) {
     const pkg = packages.find((x) => x.id === id);
@@ -1981,7 +2005,7 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
       businessUpgradeCount: result.businessUpgradeCount,
       businessUpgradePerPerson: result.businessUpgradePerPerson,
       additionalItems: result.additionalItems,
-      balanceDueDate: normalTwoPaymentFlow(current)?current.balanceDueDate:(current.travelStartDate ? minusOneMonth(current.travelStartDate) : current.balanceDueDate),
+      balanceDueDate: primaryInvoice(current,invoices,'balance')?.dueDate??(normalTwoPaymentFlow(current)?current.balanceDueDate:(current.travelStartDate ? minusOneMonth(current.travelStartDate) : current.balanceDueDate)),
     }) : current);
   }
   function normalizeBeforeSave(): CustomerTracking {
@@ -2012,6 +2036,24 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
       salesOwnerName: owner?.name || recalculated.salesOwnerName || currentUser.name,
       updatedAt: new Date().toISOString(),
     };
+  }
+  async function changeBalanceDeadline(date:string,reason:string) {
+    const inv=primaryInvoice(currentForm,invoices,'balance');
+    const received=inv?reminderInvoiceReceived(currentForm,inv,invoices,payments):0;
+    if(!inv||inv.status==='paid'||inv.status==='cancelled'||inv.amount<=0||received>=inv.amount-0.01||currentForm.closedAt||currentForm.status==='completed'||currentForm.status==='lost')throw new Error(th?'ไม่สามารถแก้ไข Invoice ที่ปิดงานหรือชำระครบแล้ว':'Closed or fully paid invoice cannot be edited.');
+    if(!validNewDeadline(date)||new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date||!reason.trim())throw new Error(th?'กรุณาระบุวันที่และเหตุผลให้ถูกต้อง':'Enter a valid date and reason.');
+    if(hasUnsavedChanges)throw new Error(th?'กรุณาบันทึกข้อมูลที่ค้างก่อน':'Save pending changes first.');
+    if(date===inv.dueDate&&currentForm.balanceDueDate===date)return;
+    const now=new Date().toISOString();
+    const oldDate=date===inv.dueDate?currentForm.balanceDueDate:inv.dueDate;
+    const entry='[Invoice 2 '+inv.invoiceNo+'] '+(oldDate||'—')+' → '+date+' | '+reason.trim()+' | '+currentUser.name+' | '+now;
+    const oldDates=[inv.dueDate,currentForm.balanceDueDate].filter(Boolean);
+    const otherPending=invoices.some(i=>i.id!==inv.id&&i.status!=='cancelled'&&i.dueDate===currentForm.nextActionDueDate&&reminderInvoiceReceived(currentForm,i,invoices,payments)<i.amount-0.01);
+    const updateReminder=!currentForm.nextActionDueDate||(!otherPending&&oldDates.includes(currentForm.nextActionDueDate));
+    const next:CustomerTracking={...currentForm,balanceDueDate:date,balanceStatus:currentForm.balanceStatus==='overdue'?'invoiced':currentForm.balanceStatus,nextActionDueDate:updateReminder?date:currentForm.nextActionDueDate,note:[currentForm.note,entry].filter(Boolean).join('\n'),updatedAt:now};
+    if(date!==inv.dueDate)await onSaveInvoice({...inv,dueDate:date,status:inv.status==='overdue'?'invoiced':inv.status,updatedAt:now});
+    try{await onSave(next);}catch(e){throw new Error(th?'อาจบันทึกวันที่บน Invoice แล้ว แต่ข้อมูลการจองยังไม่สำเร็จ กรุณาโหลดข้อมูลใหม่และตรวจสอบวันทั้งสองส่วนก่อนลองอีกครั้ง':'Invoice date may have saved, but booking sync failed. Reload and check both dates before retrying.');}
+    setForm(next);baselineRef.current=JSON.stringify(next);setHasUnsavedChanges(false);clearTrackingDraft(draftKey);
   }
   async function saveAndStay() {
     const normalized = normalizeBeforeSave();
@@ -2620,8 +2662,9 @@ function TrackingEditor({ initialPaymentId, initialPaymentTab, open, item, isNew
         </>}
       </WorkflowSection>
 {(form.paymentPlan || 'installments') !== 'full_payment' && <WorkflowSection number="04I" icon={<ReceiptText/>} title={th ? 'Invoice งวดที่ 2 / ค่าแพ็กเกจ' : 'Invoice 2 / Package balance'} subtitle={th ? 'เรียกเก็บยอดแพ็กเกจส่วนที่เหลือ' : 'Collect remaining package balance'}>
-        {(form.paymentPlan || 'installments') !== 'full_payment' && <>{normalFlow?<NormalInvoiceStep invoice={two} kind="balance" amount={Math.max(0,packageSalesTotal(form)-totalTicketPaymentsReceived(form,invoices,payments))} paid={two?primaryReceived(form,two,payments):0} deadline={form.balanceDueDate} onDeadline={v=>set('balanceDueDate',v)} vatRate={Number(settings.vatRatePercent??7)} onIssue={billing=>onIssueInvoice(normalizeBeforeSave(),'balance',billing)} onOpen={()=>two&&onOpenInvoice(form,two)} onPay={()=>openNormalPayment('balance')} blocked={!canProceedToVisa||!form.documentsSentToLandAt||!form.landInvoiceReceivedAt||!(form.landInvoiceAmountUSD>0)} language={language}/>:<><div className="installment-card second journey-invoice-card"><div className="installment-head"><span>2</span><div><b>{th ? 'Invoice 2 — ค่าแพ็กเกจส่วนที่เหลือของผู้เดินทางทั้งหมด' : 'Invoice 2 — remaining package balance for all travellers'}</b><small>{th ? 'รวมแพ็กเกจผู้เดินทางชุดแรกและผู้เดินทางเพิ่ม แล้วหักค่าตั๋วทุก Invoice ที่ชำระแล้ว' : 'Original and added package values, less every paid ticket invoice.'}</small></div></div><strong>{formatTHB(Math.max(0, packageSalesTotal(form) - totalTicketPaymentsReceived(form, invoices, payments)), language)}</strong><div className="installment-fields"><label className="field"><span>{th ? 'กำหนดชำระ' : 'Due date'}</span><input type="date" value={form.balanceDueDate} onChange={(e) => set('balanceDueDate', e.target.value)}/></label><label className="field"><span>{th ? 'สถานะงวด 2' : 'Payment 2 status'}</span><select value={form.balanceStatus} onChange={(e) => set('balanceStatus', e.target.value as PaymentStageStatus)}>{paymentStatuses.map((x) => <option key={x} value={x}>{paymentStatusLabel(x, th)}</option>)}</select></label></div><button className="secondary-button" type="button" disabled={!form.landInvoiceAmountUSD || !canProceedToVisa} onClick={() => onIssueInvoice(normalizeBeforeSave(), 'balance')}><FileText/>{th ? 'เปิด / ออก Invoice 2' : 'Open / issue Invoice 2'}</button>{!canProceedToVisa ? <small className="invoice-requirement-note">{th ? 'รับชำระค่าตั๋วทุกชุดให้ครบก่อนออก Invoice 2' : 'Collect every ticket invoice before issuing Invoice 2.'}</small> : !form.landInvoiceAmountUSD && <small className="invoice-requirement-note">{th ? 'กรอกยอด Land Invoice (USD) ก่อนออก Invoice 2' : 'Enter the land invoice amount in USD before issuing Invoice 2.'}</small>}</div></>}</>}
+        {(form.paymentPlan || 'installments') !== 'full_payment' && <>{normalFlow?<NormalInvoiceStep invoice={two} kind="balance" amount={Math.max(0,packageSalesTotal(form)-totalTicketPaymentsReceived(form,invoices,payments))} paid={two?primaryReceived(form,two,payments):0} deadline={form.balanceDueDate} onDeadline={v=>set('balanceDueDate',v)} vatRate={Number(settings.vatRatePercent??7)} onIssue={billing=>onIssueInvoice(normalizeBeforeSave(),'balance',billing)} onOpen={()=>two&&onOpenInvoice(form,two)} onPay={()=>openNormalPayment('balance')} blocked={!canProceedToVisa||!form.documentsSentToLandAt||!form.landInvoiceReceivedAt||!(form.landInvoiceAmountUSD>0)} language={language}/>:<><div className="installment-card second journey-invoice-card"><div className="installment-head"><span>2</span><div><b>{th ? 'Invoice 2 — ค่าแพ็กเกจส่วนที่เหลือของผู้เดินทางทั้งหมด' : 'Invoice 2 — remaining package balance for all travellers'}</b><small>{th ? 'รวมแพ็กเกจผู้เดินทางชุดแรกและผู้เดินทางเพิ่ม แล้วหักค่าตั๋วทุก Invoice ที่ชำระแล้ว' : 'Original and added package values, less every paid ticket invoice.'}</small></div></div><strong>{formatTHB(Math.max(0, packageSalesTotal(form) - totalTicketPaymentsReceived(form, invoices, payments)), language)}</strong><div className="installment-fields"><label className="field"><span>{th ? 'กำหนดชำระ' : 'Due date'}</span><input type="date" value={two?.dueDate??form.balanceDueDate} disabled={Boolean(two)} onChange={(e) => set('balanceDueDate', e.target.value)}/></label><label className="field"><span>{th ? 'สถานะงวด 2' : 'Payment 2 status'}</span><select value={form.balanceStatus} onChange={(e) => set('balanceStatus', e.target.value as PaymentStageStatus)}>{paymentStatuses.map((x) => <option key={x} value={x}>{paymentStatusLabel(x, th)}</option>)}</select></label></div><button className="secondary-button" type="button" disabled={!form.landInvoiceAmountUSD || !canProceedToVisa} onClick={() => onIssueInvoice(normalizeBeforeSave(), 'balance')}><FileText/>{th ? 'เปิด / ออก Invoice 2' : 'Open / issue Invoice 2'}</button>{!canProceedToVisa ? <small className="invoice-requirement-note">{th ? 'รับชำระค่าตั๋วทุกชุดให้ครบก่อนออก Invoice 2' : 'Collect every ticket invoice before issuing Invoice 2.'}</small> : !form.landInvoiceAmountUSD && <small className="invoice-requirement-note">{th ? 'กรอกยอด Land Invoice (USD) ก่อนออก Invoice 2' : 'Enter the land invoice amount in USD before issuing Invoice 2.'}</small>}</div></>}</>}
 
+        {two&&<BalanceDeadlineEditor key={two.id} invoice={two} tracking={form} received={reminderInvoiceReceived(form,two,invoices,payments)} dirty={hasUnsavedChanges} language={language} onChange={changeBalanceDeadline}/>}
       </WorkflowSection>}
 <WorkflowSection number="05" icon={<WalletCards/>} title={th ? 'การรับชำระเงิน' : 'Payments'} subtitle={th ? 'บันทึกการรับชำระและแนบสลิปแยกตามแต่ละรายการ เพื่อใช้ตรวจสอบย้อนหลัง' : 'Record each payment and attach its slip for future verification.'}>
         <div className="bo-pay-overview">
